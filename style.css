@@ -63,3 +63,4 @@ footer{border-top:1px solid var(--ln);margin-top:40px;background:#E4EDE8}footer 
 .sgb{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
 .sug button{display:flex;justify-content:space-between;gap:10px;width:100%;padding:12px 18px;border:0;border-top:1px solid var(--ln);background:none;text-align:left;color:var(--em);font-weight:600}.sug button:hover{background:var(--sg)}.sug button small{color:var(--mu);font-weight:400}
 .prl{color:var(--em);font-weight:600}.pnote{font-size:12.5px;margin:8px 0 0;padding-top:8px;border-top:1px solid var(--ln)}
+.vr{display:flex;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--ln);text-decoration:none}.vr:last-child{border-bottom:0}.vr:hover b{text-decoration:underline}.vr .th{width:64px}.vs{text-align:right;min-width:120px}@media(max-width:560px){.vr{flex-wrap:wrap}.vs{text-align:left;width:100%;padding-left:78px}}
