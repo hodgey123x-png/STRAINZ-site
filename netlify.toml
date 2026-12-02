@@ -1,0 +1,3 @@
+# STRAINZ: static site, no build step. Files live at the repo root.
+[build]
+  publish = "."
