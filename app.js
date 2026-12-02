@@ -46,6 +46,47 @@ const lvlIdx = pts => S.levels.reduce((a, l, i) => (pts >= l.min_points ? i : a)
 const gMean = () => { let s = 0, n = 0; S.products.forEach(p => { if (p.n > 0) { s += N(p.mean) * p.n; n += p.n; } }); return n ? s / n : 0; };
 const bay = (p, C) => (p.n / (p.n + 10)) * N(p.mean) + (10 / (p.n + 10)) * C;
 const trow = (p, i, sub) => `<a class="tr" href="#/product/${esc(p.slug)}"><span class="rank">${i + 1}</span><div class="tm"><b>${esc(p.name)}</b><div class="mu">${esc(p.cultivator_name)} · ${esc(p.format_name)}</div><div class="mu">${sub}</div></div><div class="th">${ph(p)}</div></a>`;
+/* ---------- strains: flower is grouped by strain, other formats stay as products ---------- */
+const isFlower = p => p.format_slug === 'flower' && p.strain_id;
+const num = t => (t && !/^</.test(t) ? parseFloat(t) : null);
+function groupItems(list) {
+  const g = new Map(), out = [];
+  list.forEach(p => {
+    if (!isFlower(p)) { out.push({ kind: 'product', p }); return; }
+    if (!g.has(p.strain_id)) { const o = { kind: 'strain', id: p.strain_id, slug: p.strain_slug, name: p.strain_name, items: [] }; g.set(p.strain_id, o); out.push(o); }
+    g.get(p.strain_id).items.push(p);
+  });
+  return out;
+}
+function agg(items) {
+  const n = items.reduce((a, p) => a + p.n, 0), mean = n ? items.reduce((a, p) => a + (N(p.mean) || 0) * p.n, 0) / n : null;
+  const thc = items.map(p => num(p.thc)).filter(x => x != null), pr = items.map(p => priceOf(p)).filter(Boolean).map(r => r.price_pence);
+  const types = [...new Set(items.map(p => p.type).filter(Boolean))];
+  return { n, mean, thcMin: thc.length ? Math.min(...thc) : null, thcMax: thc.length ? Math.max(...thc) : null, pMin: pr.length ? Math.min(...pr) : null, pMax: pr.length ? Math.max(...pr) : null, types, cover: (items.find(p => p.cover_path) || {}).cover_path || null, created: items.map(p => String(p.created_at)).sort().pop() };
+}
+const range = (a, b, f) => (a == null ? '' : a === b ? f(a) : `${f(a)}–${f(b)}`);
+const strainCard = g => { const a = agg(g.items), k = g.items.length; return `<article class="cardw"><a class="card" href="#/strain/${esc(g.slug)}">${ph({ id: g.id, name: g.name, cover_path: a.cover })}<div class="cb"><h3>${esc(g.name)}</h3><div class="mu">Flower · ${k} grower${k === 1 ? '' : 's'}</div>${a.n ? `<div><span class="st">${stars(a.mean)}</span> <b>${a.mean.toFixed(1)}</b> <span class="mu">(${a.n})</span></div>` : '<div class="mu">No reviews yet</div>'}${a.thcMin != null ? `<div class="mu">THC ${range(a.thcMin, a.thcMax, x => x + '%')}</div>` : ''}${a.pMin != null ? `<div class="mu prl">${range(a.pMin, a.pMax, gbp)} · last checked</div>` : ''}</div></a></article>`; };
+const itemCard = it => (it.kind === 'strain' ? strainCard(it) : card(it.p));
+const itemMetrics = it => (it.kind === 'strain' ? (() => { const a = agg(it.items); return { n: a.n, mean: a.mean, created: a.created, name: it.name }; })() : { n: it.p.n, mean: N(it.p.mean), created: String(it.p.created_at), name: it.p.name });
+const UNWANTED = new Set(['anxiety', 'dry_mouth', 'dizziness', 'red_eyes', 'concentration']);
+function sayWhat(stats, items) {
+  if (!stats.length) return '';
+  const lvl = m => (m >= 2 ? 'strong' : m >= 1.2 ? 'often' : m >= 0.6 ? 'some' : null);
+  const lab = e => e.label.toLowerCase().replace(' / tiredness', '').replace(' / hunger', '');
+  const list = a => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+  const good = stats.filter(e => !UNWANTED.has(e.key)).sort((a, b) => b.mean_level - a.mean_level), bad = stats.filter(e => UNWANTED.has(e.key)).sort((a, b) => b.mean_level - a.mean_level);
+  const top = good.filter(e => ['strong', 'often'].includes(lvl(e.mean_level))).map(lab), some = good.filter(e => lvl(e.mean_level) === 'some').map(lab), side = bad.filter(e => lvl(e.mean_level)).map(lab);
+  const out = [];
+  const sl = stats.find(e => e.key === 'sleepiness'), en = stats.find(e => e.key === 'energised');
+  if (sl && en && lvl(sl.mean_level) && lvl(en.mean_level)) out.push('Experiences vary: some people feel sleepy, others feel energised.');
+  if (top.length) out.push(`People most often report ${list(top)}.`);
+  if (some.length) out.push(`${list(some).replace(/^./, c => c.toUpperCase())} ${some.length > 1 ? 'come' : 'comes'} up for some people.`);
+  if (side.length) out.push(`Commonly reported unwanted effects: ${list(side)}.`);
+  const rated = items.filter(p => p.n >= 5);
+  if (rated.length >= 2 && rated.every(p => N(p.mean) >= 4.2)) out.push('Whoever grows it, reviewers rate this strain highly.');
+  else if (rated.length >= 2 && rated.every(p => N(p.mean) <= 2.5)) out.push('Across growers, reviewers consistently rate this strain poorly.');
+  return out.join(' ');
+}
 const empty = (t, link) => `<div class="empty">${t}${link ? ` <a href="${link[0]}">${link[1]}</a>` : ''}</div>`;
 
 /* ---------- data ---------- */
@@ -80,21 +121,23 @@ function renderChrome() {
 
 /* ---------- pages ---------- */
 async function home() {
-  const trend = [...S.products].sort((a, b) => (S.act[b.id] || 0) - (S.act[a.id] || 0) || b.n - a.n).slice(0, 4);
-  const newest = [...S.products].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8);
+  const trend = groupItems([...S.products].sort((a, b) => (S.act[b.id] || 0) - (S.act[a.id] || 0) || b.n - a.n)).slice(0, 4);
+  const newest = groupItems([...S.products].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))).slice(0, 8);
   return `<section class="hero"><div class="wm" aria-hidden="true">STRAINZ</div><div class="wrap hc"><span class="pill">Independent · Never a seller</span><h1>See what other patients say.</h1><p>Reviews and photos of prescribed cannabis products in the UK, from the people taking them. We don't sell anything.</p><form class="sb" data-form="hsearch" autocomplete="off" role="search"><input name="q" data-input="hs" placeholder="Search products, strains or cultivators" aria-label="Search"><div id="sug"></div></form><div class="chips">${S.formats.map(f => `<a class="chip" href="#/explore" data-a="fmt" data-f="${esc(f.slug)}">${esc(f.name)}</a>`).join('')}</div></div></section>
 <section style="padding-bottom:0"><div class="wrap"><h2>Browse by format</h2><div class="tiles">${S.formats.map(f => { const n = S.products.filter(p => p.format_slug === f.slug).length; return `<a class="tile" href="#/explore" data-a="fmt" data-f="${esc(f.slug)}">${ico(f.slug)}<b>${esc(f.name)}</b><span class="mu">${n ? `${n} product${n > 1 ? 's' : ''}` : 'Coming soon'}</span></a>`; }).join('')}</div></div></section>
-<section><div class="wrap"><h2>Trending this month</h2>${trend.length ? `<div class="grid">${trend.map(card).join('')}</div>` : empty('No products yet.')}</div></section>
+<section><div class="wrap"><h2>Trending this month</h2>${trend.length ? `<div class="grid">${trend.map(itemCard).join('')}</div>` : empty('No products yet.')}</div></section>
 <section style="padding-top:0"><div class="wrap"><div class="panel sgb"><span class="sgi">${PLUS}</span><div style="flex:1;min-width:220px"><h3 style="font-size:22px">Is something missing?</h3><p class="mu" style="margin:4px 0 0">If a product you've been prescribed isn't on STRAINZ yet, tell us about it. We check every detail before it goes live.</p></div><button class="btn" data-a="suggest">Suggest a product</button></div></div></section>
-${newest.length ? `<section style="padding-top:0"><div class="wrap"><h2>Recently added</h2><div class="grid">${newest.map(card).join('')}</div></div></section>` : ''}
+${newest.length ? `<section style="padding-top:0"><div class="wrap"><h2>Recently added</h2><div class="grid">${newest.map(itemCard).join('')}</div></div></section>` : ''}
 <section style="padding-top:0"><div class="wrap two"><div class="panel"><span class="tag">Community</span><h3 style="margin:12px 0 8px;font-size:24px">Taken something? Say how it went.</h3><p class="mu">Sign up with an anonymous username, add your review and earn points.</p>${S.user ? '<a class="btn" href="#/explore">Find a product</a>' : '<button class="btn" data-a="auth" data-mode="up">Sign up</button>'}</div><div class="panel"><span class="tag">Compare</span><h3 style="margin:12px 0 8px;font-size:24px">Compare products</h3><p class="mu">Put up to four next to each other and see where the specs and patient reports differ.</p><a class="btn" href="#/compare">Compare products</a></div></div></section>`;
 }
 const exFiltered = () => {
   const x = S.ex;
-  const a = S.products.filter(p => (!x.fmt || p.format_slug === x.fmt) && (!x.cult || p.cultivator_id === x.cult) && (!x.min || (p.n && N(p.mean) >= x.min)) && (!x.q || `${p.name} ${p.strain_name || ''} ${p.cultivator_name}`.toLowerCase().includes(x.q.toLowerCase())));
-  return a.sort((m, n) => x.sort === 'rating' ? (N(n.mean) || 0) - (N(m.mean) || 0) : x.sort === 'new' ? String(n.created_at).localeCompare(String(m.created_at)) : x.sort === 'name' ? m.name.localeCompare(n.name) : n.n - m.n);
+  const a = S.products.filter(p => (!x.fmt || p.format_slug === x.fmt) && (!x.cult || p.cultivator_id === x.cult) && (!x.q || `${p.name} ${p.strain_name || ''} ${p.cultivator_name}`.toLowerCase().includes(x.q.toLowerCase())));
+  const items = groupItems(a).map(it => ({ it, m: itemMetrics(it) })).filter(o => !x.min || (o.m.n && o.m.mean >= x.min));
+  items.sort((A, B) => { const m = A.m, n = B.m; return x.sort === 'rating' ? (n.mean || 0) - (m.mean || 0) : x.sort === 'new' ? n.created.localeCompare(m.created) : x.sort === 'name' ? m.name.localeCompare(n.name) : n.n - m.n || m.name.localeCompare(n.name); });
+  return items.map(o => o.it);
 };
-const exList = () => { const a = exFiltered(); return `<p class="mu">${a.length} result${a.length === 1 ? '' : 's'}</p>${a.length ? `<div class="grid">${a.map(card).join('')}${sgCard(S.ex.q)}</div>` : `<div class="panel">No matches${S.ex.q ? ` for “${esc(S.ex.q)}”` : ''}. Try a different search, <button class="lk" data-a="clearEx">clear filters</button>, or <button class="lk" data-a="suggest" data-name="${esc(S.ex.q)}">suggest this product</button> if it isn't listed yet.</div>`}`; };
+const exList = () => { const a = exFiltered(), ns = a.filter(i => i.kind === 'strain').length, np = a.length - ns; return `<p class="mu">${[ns ? `${ns} strain${ns === 1 ? '' : 's'}` : '', np ? `${np} product${np === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ') || '0 results'}${ns ? ' · Flower is grouped by strain. Open one to see every grower.' : ''}</p>${a.length ? `<div class="grid">${a.map(itemCard).join('')}${sgCard(S.ex.q)}</div>` : `<div class="panel">No matches${S.ex.q ? ` for “${esc(S.ex.q)}”` : ''}. Try a different search, <button class="lk" data-a="clearEx">clear filters</button>, or <button class="lk" data-a="suggest" data-name="${esc(S.ex.q)}">suggest this product</button> if it isn't listed yet.</div>`}`; };
 async function explore() {
   const x = S.ex, opt = (v, t, c) => `<option value="${esc(v)}" ${c ? 'selected' : ''}>${esc(t)}</option>`;
   return `<section><div class="wrap"><h2>Explore</h2><div class="xbar"><input data-input="exq" value="${esc(x.q)}" placeholder="Search products, strains, cultivators" aria-label="Search"><select data-change="exfmt" aria-label="Format">${opt('', 'All formats', !x.fmt)}${S.formats.map(f => opt(f.slug, f.name, x.fmt === f.slug)).join('')}</select><select data-change="excult" aria-label="Cultivator">${opt('', 'All cultivators', !x.cult)}${S.cults.map(c => opt(c.id, c.name, x.cult === c.id)).join('')}</select><select data-change="exmin" aria-label="Minimum rating">${[0, 3, 4].map(v => opt(v, v ? `${v}+ stars` : 'Any rating', +x.min === v)).join('')}</select><select data-change="exsort" aria-label="Sort">${opt('reviews', 'Most reviewed', x.sort === 'reviews')}${opt('rating', 'Highest rated', x.sort === 'rating')}${opt('new', 'Newest', x.sort === 'new')}${opt('name', 'A to Z', x.sort === 'name')}</select></div><div id="exl">${exList()}</div></div></section>`;
@@ -108,8 +151,8 @@ async function product(slug) {
   const srcName = { manufacturer: 'Manufacturer data', coa: 'Certificate of analysis', admin: 'STRAINZ', pharmacy: 'Pharmacy listing' };
   const SPK = { type: 'Type', terpenes: 'Terpenes', origin: 'Country of origin' };
   const extra = specs.filter(s => !['thc', 'cbd'].includes(s.spec_key));
-  return `<section><div class="wrap"><a class="lk mu" href="#/explore">← Back to Explore</a><div class="pg" style="margin-top:14px"><div>${ph(p)}${imgs.length ? `<div class="thumbs">${imgs.map(i => `<div class="ph g${hash(p.id) % 3}"><img src="${esc(imgUrl(i.storage_path))}" alt="Patient photo of ${esc(p.name)}" loading="lazy"></div>`).join('')}</div>` : ''}<p class="mu">Photos are submitted by patients and checked by a person before they appear.</p></div>
-<div><span class="tag">${esc(p.format_name)}</span><h1 style="font-size:clamp(34px,6vw,54px);margin:10px 0">${esc(p.name)}</h1><p class="mu"><a href="#/cultivator/${esc(p.cultivator_slug)}">${esc(p.cultivator_name)}</a>${p.strain_name ? ` · Strain: ${esc(p.strain_name)}` : ''}</p>
+  return `<section><div class="wrap"><a class="lk mu" href="${isFlower(p) ? `#/strain/${esc(p.strain_slug)}` : '#/explore'}">← ${isFlower(p) ? `All growers of ${esc(p.strain_name)}` : 'Back to Explore'}</a><div class="pg" style="margin-top:14px"><div>${ph(p)}${imgs.length ? `<div class="thumbs">${imgs.map(i => `<div class="ph g${hash(p.id) % 3}"><img src="${esc(imgUrl(i.storage_path))}" alt="Patient photo of ${esc(p.name)}" loading="lazy"></div>`).join('')}</div>` : ''}<p class="mu">Photos are submitted by patients and checked by a person before they appear.</p></div>
+<div><span class="tag">${esc(p.format_name)}</span><h1 style="font-size:clamp(34px,6vw,54px);margin:10px 0">${esc(p.name)}</h1><p class="mu"><a href="#/cultivator/${esc(p.cultivator_slug)}">${esc(p.cultivator_name)}</a>${p.strain_name ? ` · Strain: ${isFlower(p) ? `<a href="#/strain/${esc(p.strain_slug)}">${esc(p.strain_name)}</a>` : esc(p.strain_name)}` : ''}</p>${isFlower(p) ? (() => { const k = S.products.filter(x => x.strain_id === p.strain_id && isFlower(x)).length; return k > 1 ? `<p><a class="btn o s" href="#/strain/${esc(p.strain_slug)}">Compare all ${k} growers of ${esc(p.strain_name)}</a></p>` : ''; })() : ''}
 <div class="panel" style="margin:18px 0"><div style="display:flex;gap:28px;flex-wrap:wrap"><div><div style="font-size:44px;font-weight:600">${p.n ? N(p.mean).toFixed(1) : '–'}</div><div class="st">${p.n ? stars(p.mean) : ''}</div><div class="mu">${p.n} review${p.n === 1 ? '' : 's'}</div></div><div style="flex:1;min-width:180px">${dist.map(([i, v]) => `<div class="bar" style="grid-template-columns:30px 1fr 40px;margin:4px 0"><span>${i}★</span><div class="bt"><b style="width:${v}%"></b></div><span class="mu">${v}%</span></div>`).join('')}</div></div></div>
 <div class="panel" style="margin-bottom:18px"><h3>Specifications</h3><p style="margin:8px 0">THC <b>${esc(p.thc || 'not available')}</b> · CBD <b>${esc(p.cbd || 'not available')}</b></p>${extra.map(s => `<p style="margin:4px 0"><span class="mu">${esc(SPK[s.spec_key] || s.spec_key)}:</span> ${esc(s.value_text ?? `${s.value_numeric ?? ''} ${s.unit || ''}`)}</p>`).join('')}<p class="mu" style="margin:8px 0 0">${specs.length ? `Source: ${esc([...new Set(specs.map(s => srcName[s.source] || s.source))].join(', '))}.` : 'Manufacturer details have not been added yet.'} Details are not confirmed by STRAINZ unless marked verified.</p></div>
 ${SHOW_PRICES ? (() => { const r = S.prices[p.id]; return `<div class="panel" style="margin-bottom:18px"><h3>Last checked price</h3>${r ? `<p style="margin:8px 0"><b style="font-size:22px">${gbp(r.price_pence)}</b>${r.pack_size ? ` for ${Number(r.pack_size)} ${esc(r.pack_unit || '')}` : ''}${perUnit(r) ? ` <span class="mu">(${perUnit(r)})</span>` : ''}</p><p class="mu" style="margin:4px 0">Last checked ${fmtD(r.checked_on)} · Source: ${esc(r.source)}</p>` : '<p class="mu" style="margin:8px 0">We haven\'t checked a price for this product yet.</p>'}<p class="mu pnote">${PRICE_NOTE}</p></div>`; })() : ''}
@@ -117,6 +160,23 @@ ${SHOW_PRICES ? (() => { const r = S.prices[p.id]; return `<div class="panel" st
 <div class="row" style="margin:0 0 20px"><button class="btn" data-a="fav" data-id="${esc(p.id)}">${fv ? '♥ Saved to favourites' : '♡ Save to favourites'}</button><button class="btn o" data-a="tried" data-id="${esc(p.id)}">${tr ? '✓ Tried (tap to remove)' : "I've tried this"}</button><button class="btn o" data-a="review" data-id="${esc(p.id)}">Write a review</button><button class="btn o" data-a="cmp" data-id="${esc(p.id)}">${inCmp ? 'Remove from compare' : 'Add to compare'}</button></div>
 <h3>Reviews</h3>${revs.length ? revs.map(r => `<div class="rv"><span class="st">${stars(r.rating)}</span> <span class="mu">${esc(r.username || 'Former member')} · ${fmtD(r.created_at)}</span>${S.user ? `<button class="lk mu" style="float:right" data-a="report" data-id="${esc(r.id)}">Report</button>` : ''}${r.body ? `<p style="margin:4px 0 0">${esc(r.body)}</p>` : ''}</div>`).join('') : '<p class="mu">No reviews yet. Be the first.</p>'}</div></div></div></section>`;
 }
+async function strain(slug) {
+  const items = S.products.filter(p => isFlower(p) && p.strain_slug === slug);
+  if (!items.length) return empty('We could not find that strain.', ['#/explore', 'Browse all strains']);
+  const name = items[0].strain_name, a = agg(items), ids = items.map(p => p.id), sid = items[0].strain_id;
+  const [stats, revs] = await Promise.all([q(sb.from('strain_effect_stats').select('*').eq('strain_id', sid).order('label')), q(sb.from('public_reviews').select('*').in('product_id', ids).order('created_at', { ascending: false }).limit(20))]);
+  const sort = S.ssort || 'cult', byId = Object.fromEntries(items.map(p => [p.id, p]));
+  const rows = [...items].sort((m, n) => sort === 'thc' ? (num(n.thc) || 0) - (num(m.thc) || 0) : sort === 'rating' ? (N(n.mean) || 0) - (N(m.mean) || 0) || n.n - m.n : sort === 'price' ? ((priceOf(m) || {}).price_pence || 1e9) - ((priceOf(n) || {}).price_pence || 1e9) : m.cultivator_name.localeCompare(n.cultivator_name));
+  const summary = sayWhat(stats, items), so = (v, t) => `<option value="${v}" ${sort === v ? 'selected' : ''}>${t}</option>`;
+  return `<section><div class="wrap"><a class="lk mu" href="#/explore">← Back to Explore</a><div class="pg" style="margin-top:14px"><div>${ph({ id: sid, name, cover_path: a.cover })}</div><div><span class="tag">Strain · Flower</span><h1 style="font-size:clamp(34px,6vw,54px);margin:10px 0">${esc(name)}</h1><p class="mu">${items.length} grower${items.length === 1 ? '' : 's'}${a.types.length ? ` · ${esc(a.types.join(' / '))}` : ''}${a.thcMin != null ? ` · THC ${range(a.thcMin, a.thcMax, x => x + '%')}` : ''}</p>
+<div class="panel" style="margin:18px 0"><div style="display:flex;gap:24px;align-items:center;flex-wrap:wrap"><div><div style="font-size:40px;font-weight:600">${a.n ? a.mean.toFixed(1) : '–'}</div><div class="st">${a.n ? stars(a.mean) : ''}</div></div><p class="mu" style="margin:0;flex:1;min-width:200px">${a.n ? `Combined from ${a.n} review${a.n === 1 ? '' : 's'} across every grower. Each grow is different, so check each version below.` : 'No reviews yet for any grower of this strain.'}</p></div></div>
+<div class="panel" style="margin-bottom:18px"><h3>What people say about ${esc(name)}</h3>${summary ? `<p style="margin:10px 0">${esc(summary)}</p>` : '<p class="mu" style="margin:10px 0">Not enough reports yet to summarise what people say about this strain.</p>'}<p class="mu" style="margin:0">Written automatically from patient-reported experiences across all growers. Subjective reports, not clinical effects or medical advice.</p>${stats.length ? `<div style="margin-top:12px">${stats.map(e => `<div class="bar"><span>${esc(e.label)}</span><div class="bt"><b style="width:${(N(e.mean_level) / 3) * 100}%"></b></div><span class="mu">${N(e.mean_level).toFixed(1)} · n=${e.n}</span></div>`).join('')}</div>` : ''}</div></div></div>
+<div style="display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap;margin:28px 0 12px"><h2 style="margin:0">Who grows ${esc(name)}</h2><select data-change="ssort" aria-label="Sort growers" style="max-width:220px;margin:0">${so('cult', 'Cultivator A to Z')}${so('rating', 'Highest rated')}${so('thc', 'Highest THC')}${so('price', 'Lowest last checked price')}</select></div>
+<div class="panel" style="padding:6px 18px">${rows.map(p => { const r = priceOf(p); return `<a class="vr" href="#/product/${esc(p.slug)}"><div class="th">${ph(p)}</div><div class="tm"><b>${esc(p.cultivator_name)}</b><div class="mu">${esc(p.name)}</div><div class="mu">THC ${esc(p.thc || '–')} · CBD ${esc(p.cbd || '–')}${p.type ? ` · ${esc(p.type)}` : ''}</div></div><div class="vs"><div>${p.n ? `<span class="st">${stars(p.mean)}</span> ${N(p.mean).toFixed(1)} <span class="mu">(${p.n})</span>` : '<span class="mu">No reviews</span>'}</div>${r ? `<div class="prl">${gbp(r.price_pence)}${r.pack_size ? ` <span class="mu">/ ${Number(r.pack_size)} ${esc(r.pack_unit || '')}</span>` : ''}</div><div class="mu" style="font-size:12px">Checked ${fmtD(r.checked_on)}</div>` : '<div class="mu">Price not checked</div>'}</div></a>`; }).join('')}</div>
+${SHOW_PRICES ? `<p class="mu pnote" style="border:0">${PRICE_NOTE}</p>` : ''}
+<h2 style="margin:28px 0 12px">Recent reviews</h2>${revs.length ? `<div class="panel">${revs.map(r => `<div class="rv"><span class="st">${stars(r.rating)}</span> <span class="mu">${esc(r.username || 'Former member')} · ${esc((byId[r.product_id] || {}).cultivator_name || '')} · ${fmtD(r.created_at)}</span>${r.body ? `<p style="margin:4px 0 0">${esc(r.body)}</p>` : ''}</div>`).join('')}</div>` : '<p class="mu">No reviews yet. Open a grower above to write the first one.</p>'}</div></section>`;
+}
+CH.ssort = el => { S.ssort = el.value; route(true); };
 async function trending() {
   const C = gMean(), ps = S.products;
   const most = [...ps].filter(p => (S.act[p.id] || 0) > 0).sort((a, b) => S.act[b.id] - S.act[a.id] || b.n - a.n).slice(0, 5);
@@ -192,7 +252,7 @@ async function admin() {
 }
 
 /* ---------- router ---------- */
-const R = [[/^\/?$/, home], [/^\/explore$/, explore], [/^\/product\/([\w-]+)$/, product], [/^\/trending$/, trending], [/^\/cultivators$/, cultivators], [/^\/cultivator\/([\w-]+)$/, cultivator], [/^\/compare(?:\/([\w,-]+))?$/, compare], [/^\/account$/, account], [/^\/my-reviews$/, myReviews], [/^\/about$/, about], [/^\/(terms|privacy|cookies)$/, legal], [/^\/admin$/, admin]];
+const R = [[/^\/?$/, home], [/^\/explore$/, explore], [/^\/product\/([\w-]+)$/, product], [/^\/strain\/([\w-]+)$/, strain], [/^\/trending$/, trending], [/^\/cultivators$/, cultivators], [/^\/cultivator\/([\w-]+)$/, cultivator], [/^\/compare(?:\/([\w,-]+))?$/, compare], [/^\/account$/, account], [/^\/my-reviews$/, myReviews], [/^\/about$/, about], [/^\/(terms|privacy|cookies)$/, legal], [/^\/admin$/, admin]];
 async function route(keep) {
   const h = location.hash.slice(1) || '/';
   if (/access_token|error_description|type=/.test(h)) return;
@@ -312,7 +372,7 @@ F.contact = async (f, d) => {
   try { await q(sb.from('contact_messages').insert({ kind: d.get('kind'), name: (d.get('name') || '').trim() || null, email, message: msg })); f.parentElement.innerHTML = '<h3 style="font-size:24px">Message sent</h3><p>Thanks. We will reply by email.</p>'; } catch (e) { err('We could not send that. Please try again.'); }
 };
 F.hsearch = (f, d) => { S.ex = { ...S.ex, q: (d.get('q') || '').trim(), fmt: '', cult: '', min: 0 }; location.hash = '#/explore'; };
-I.hs = el => { const v = el.value.trim().toLowerCase(), box = $('#sug'); if (!v) { box.innerHTML = ''; return; } const m = []; S.products.forEach(p => { if (p.name.toLowerCase().includes(v)) m.push([p.name, 'Product', `#/product/${p.slug}`]); if (p.strain_name && p.strain_name.toLowerCase().includes(v)) m.push([p.strain_name, 'Strain', `#/product/${p.slug}`]); }); S.cults.forEach(c => { if (c.name.toLowerCase().includes(v)) m.push([c.name, 'Cultivator', `#/cultivator/${c.slug}`]); }); box.innerHTML = `<div class="sug">${m.slice(0, 8).map(x => `<a href="${esc(x[2])}">${esc(x[0])}<small>${x[1]}</small></a>`).join('')}${m.length ? '' : '<a href="#/explore">No matches yet<small>Browse all</small></a>'}<button type="button" data-a="suggest" data-name="${esc(el.value.trim())}"><span>Can't find it? Suggest “${esc(el.value.trim())}”</span><small>Suggest</small></button></div>`; };
+I.hs = el => { const v = el.value.trim().toLowerCase(), box = $('#sug'); if (!v) { box.innerHTML = ''; return; } const m = []; S.products.forEach(p => { if (p.name.toLowerCase().includes(v) && !(isFlower(p) && p.strain_name.toLowerCase().includes(v))) m.push([p.name, 'Product', `#/product/${p.slug}`]); if (p.strain_name && p.strain_name.toLowerCase().includes(v)) { const h = isFlower(p) ? `#/strain/${p.strain_slug}` : `#/product/${p.slug}`; if (!m.some(x => x[2] === h)) m.push([p.strain_name, isFlower(p) ? 'Strain' : `Strain · ${p.format_name}`, h]); } }); S.cults.forEach(c => { if (c.name.toLowerCase().includes(v)) m.push([c.name, 'Cultivator', `#/cultivator/${c.slug}`]); }); box.innerHTML = `<div class="sug">${m.slice(0, 8).map(x => `<a href="${esc(x[2])}">${esc(x[0])}<small>${x[1]}</small></a>`).join('')}${m.length ? '' : '<a href="#/explore">No matches yet<small>Browse all</small></a>'}<button type="button" data-a="suggest" data-name="${esc(el.value.trim())}"><span>Can't find it? Suggest “${esc(el.value.trim())}”</span><small>Suggest</small></button></div>`; };
 I.exq = el => { S.ex.q = el.value; $('#exl').innerHTML = exList(); };
 CH.exfmt = el => { S.ex.fmt = el.value; $('#exl').innerHTML = exList(); }; CH.excult = el => { S.ex.cult = el.value; $('#exl').innerHTML = exList(); }; CH.exmin = el => { S.ex.min = +el.value; $('#exl').innerHTML = exList(); }; CH.exsort = el => { S.ex.sort = el.value; $('#exl').innerHTML = exList(); };
 
