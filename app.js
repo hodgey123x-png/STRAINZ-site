@@ -1,0 +1,355 @@
+/* STRAINZ front end. No build step needed.
+   Talks to Supabase with the public (anon) key only. All access is controlled by
+   row-level security in supabase/schema.sql, so this file contains no secrets. */
+(() => {
+'use strict';
+const CFG = window.STRAINZ_CONFIG || {};
+const OK = !!CFG.SUPABASE_URL && !!CFG.SUPABASE_ANON_KEY && !/YOUR-/.test(CFG.SUPABASE_URL + CFG.SUPABASE_ANON_KEY);
+const sb = OK && window.supabase ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
+const $ = (s, r = document) => r.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const N = v => (v == null ? null : Number(v));
+const fmtD = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const okMail = e => /^[^\s@.][^\s@]*@[^\s@.]+(\.[^\s@.]+)+$/.test(e) && !/\.\./.test(e) && /\.[A-Za-z]{2,}$/.test(e);
+const stars = r => '★'.repeat(Math.round(r)) + '☆'.repeat(5 - Math.round(r));
+const hash = s => [...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0);
+const slugify = s => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage blocked */ } } };
+const imgUrl = path => `${CFG.SUPABASE_URL}/storage/v1/object/public/photos-public/${String(path).split('/').map(encodeURIComponent).join('/')}`;
+const addMonths = (d, m) => { const x = new Date(d); x.setMonth(x.getMonth() + m); return x; };
+
+const S = { session: null, user: null, profile: null, products: [], cults: [], formats: [], effects: [], levels: [], act: {}, favs: new Set(), tried: new Set(), consents: new Set(), pts: { approved: 0, pending: 0 }, cmp: [], ex: { q: '', fmt: '', cult: '', min: 0, sort: 'reviews' }, tab: 'reviews' };
+const A = {}, F = {}, I = {}, CH = {};
+const isStaff = () => !!S.profile && ['moderator', 'admin'].includes(S.profile.role);
+const q = async p => { const { data, error } = await p; if (error) throw error; return data; };
+const fail = e => { console.error(e); toast('Something went wrong. Please try again.'); };
+
+/* ---------- UI helpers ---------- */
+function toast(t) { let e = $('#toast'); if (!e) { e = document.createElement('div'); e.id = 'toast'; e.className = 'toast'; e.setAttribute('role', 'status'); document.body.append(e); } e.textContent = t; clearTimeout(toast.t); toast.t = setTimeout(() => e.remove(), 3200); }
+function modal(html) { $('#overlay').innerHTML = `<div class="gate" data-a="closeBg"><div class="panel modal" role="dialog" aria-modal="true"><button class="x" data-a="close" aria-label="Close">×</button>${html}</div></div>`; const f = $('#overlay input, #overlay button.btn'); if (f) f.focus(); }
+const closeM = () => { $('#overlay').innerHTML = ''; };
+const needLogin = msg => { if (S.user) return false; authModal('in', msg); return true; };
+const ph = p => { const u = p.cover_path ? imgUrl(p.cover_path) : null; return `<div class="ph g${hash(p.id) % 3}">${u ? `<img src="${esc(u)}" alt="${esc(p.name)}" loading="lazy">` : '<span class="tagp">No photo yet</span>'}</div>`; };
+const card = p => { const f = S.favs.has(p.id); return `<article class="cardw"><a class="card" href="#/product/${esc(p.slug)}">${ph(p)}<div class="cb"><h3>${esc(p.name)}</h3><div class="mu">${esc(p.cultivator_name)} · ${esc(p.format_name)}</div>${p.n ? `<div><span class="st">${stars(p.mean)}</span> <b>${N(p.mean).toFixed(1)}</b> <span class="mu">(${p.n})</span></div>` : '<div class="mu">No reviews yet</div>'}</div></a><button class="heart ${f ? 'on' : ''}" data-a="fav" data-id="${esc(p.id)}" aria-label="${f ? 'Remove from' : 'Save to'} favourites" aria-pressed="${f}">${f ? '♥' : '♡'}</button></article>`; };
+const logoM = c => `<div class="logo-m" style="background:hsl(${(hash(c.id) * 37) % 360} 35% 32%)" aria-hidden="true">${esc(c.name.trim()[0] || '?')}</div>`;
+const ICON = { flower: '<circle cx="14" cy="9" r="4.5"/><circle cx="9" cy="17.5" r="4.5"/><circle cx="19" cy="17.5" r="4.5"/>', oil: '<path d="M14 3.5c4 5 7 8.4 7 12.2a7 7 0 0 1-14 0C7 11.9 10 8.5 14 3.5z"/>', edible: '<rect x="3.5" y="9" width="21" height="10" rx="5"/><path d="M14 9v10"/>', cartridge: '<rect x="9" y="3.5" width="10" height="5" rx="1.5"/><rect x="7.5" y="8.5" width="13" height="16" rx="3.5"/><path d="M11 15h6"/>', extract: '<rect x="6" y="4" width="16" height="5" rx="1.5"/><rect x="4.5" y="9" width="19" height="15" rx="4.5"/><path d="M10 16.5h8"/>' };
+const ico = slug => `<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[slug] || ICON.extract}</svg>`;
+const lvlIdx = pts => S.levels.reduce((a, l, i) => (pts >= l.min_points ? i : a), 0);
+const gMean = () => { let s = 0, n = 0; S.products.forEach(p => { if (p.n > 0) { s += N(p.mean) * p.n; n += p.n; } }); return n ? s / n : 0; };
+const bay = (p, C) => (p.n / (p.n + 10)) * N(p.mean) + (10 / (p.n + 10)) * C;
+const trow = (p, i, sub) => `<a class="tr" href="#/product/${esc(p.slug)}"><span class="rank">${i + 1}</span><div class="tm"><b>${esc(p.name)}</b><div class="mu">${esc(p.cultivator_name)} · ${esc(p.format_name)}</div><div class="mu">${sub}</div></div><div class="th">${ph(p)}</div></a>`;
+const empty = (t, link) => `<div class="empty">${t}${link ? ` <a href="${link[0]}">${link[1]}</a>` : ''}</div>`;
+
+/* ---------- data ---------- */
+async function loadCatalogue() {
+  const [p, c, f, e, l, a] = await Promise.all([
+    q(sb.from('product_cards').select('*')), q(sb.from('cultivators').select('*').order('name')), q(sb.from('product_formats').select('*').order('name')),
+    q(sb.from('effect_definitions').select('*').order('display_order')), q(sb.from('levels').select('*').order('rank')), q(sb.from('product_activity').select('*'))]);
+  S.products = p.map(x => ({ ...x, n: Number(x.n || 0) })); S.cults = c; S.formats = f; S.effects = e; S.levels = l;
+  S.act = Object.fromEntries(a.map(x => [x.product_id, Number(x.reviews_month)]));
+}
+async function loadMe() {
+  S.user = S.session ? S.session.user : null; S.profile = null; S.favs = new Set(); S.tried = new Set(); S.consents = new Set(); S.pts = { approved: 0, pending: 0 };
+  if (!S.user) return;
+  try {
+    const [pr, f, t, pp, cs] = await Promise.all([
+      q(sb.from('profiles').select('username,role').eq('id', S.user.id).maybeSingle()), q(sb.from('favourites').select('product_id')), q(sb.from('tried_products').select('product_id')),
+      q(sb.from('user_points').select('approved,pending').maybeSingle()), q(sb.from('consents').select('purpose').is('withdrawn_at', null))]);
+    S.profile = pr; S.favs = new Set(f.map(x => x.product_id)); S.tried = new Set(t.map(x => x.product_id)); S.consents = new Set(cs.map(x => x.purpose));
+    if (pp) S.pts = { approved: Number(pp.approved), pending: Number(pp.pending) };
+  } catch (e) { fail(e); }
+}
+const refresh = async () => { await Promise.all([loadCatalogue(), loadMe()]); renderChrome(); };
+
+/* ---------- header and footer ---------- */
+function renderChrome() {
+  const cur = location.hash.slice(1) || '/';
+  const link = (h, t) => `<a href="#${h}" class="${cur === h || (h !== '/' && cur.startsWith(h)) ? 'on' : ''}">${t}</a>`;
+  $('#hd').innerHTML = `<div class="hd"><div class="hl"><a class="btn o s" href="#/compare">Compare${S.cmp.length ? ` (${S.cmp.length})` : ''}</a></div><a class="logo" href="#/" aria-label="STRAINZ home">STRAIN<i>Z</i></a><nav aria-label="Main">${link('/', 'Home')}${link('/explore', 'Explore')}${link('/trending', 'Trending')}${link('/cultivators', 'Cultivators')}${S.user ? link('/my-reviews', 'My reviews') : ''}${link('/about', 'About')}${isStaff() ? link('/admin', 'Admin') : ''}</nav><div class="hr">${S.user ? `<a class="btn s" href="#/account">${esc(S.profile ? S.profile.username : 'Account')}<span class="pts">${S.pts.approved} pts</span></a>` : '<button class="btn s o" data-a="auth" data-mode="in">Log in</button><button class="btn s" data-a="auth" data-mode="up">Sign up</button>'}</div></div>`;
+  $('#ft').innerHTML = '<div class="wrap"><b>STRAINZ does not sell, supply, distribute or prescribe cannabis, and does not give medical advice.</b> Reviews are individual, subjective experiences, not clinical evidence or treatment recommendations.<div class="fl"><a href="#/about">Contact</a><a href="#/privacy">Privacy notice</a><a href="#/terms">Terms</a><a href="#/cookies">Cookie policy</a><button class="lk" data-a="cookies">Cookie settings</button><span>© STRAINZ</span></div></div>';
+}
+
+/* ---------- pages ---------- */
+async function home() {
+  const trend = [...S.products].sort((a, b) => (S.act[b.id] || 0) - (S.act[a.id] || 0) || b.n - a.n).slice(0, 4);
+  const newest = [...S.products].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8);
+  return `<section class="hero"><div class="wm" aria-hidden="true">STRAINZ</div><div class="wrap hc"><span class="pill">Independent · Never a seller</span><h1>See what other patients say.</h1><p>Reviews and photos of prescribed cannabis products in the UK, from the people taking them. We don't sell anything.</p><form class="sb" data-form="hsearch" autocomplete="off" role="search"><input name="q" data-input="hs" placeholder="Search products, strains or cultivators" aria-label="Search"><div id="sug"></div></form><div class="chips">${S.formats.map(f => `<a class="chip" href="#/explore" data-a="fmt" data-f="${esc(f.slug)}">${esc(f.name)}</a>`).join('')}</div></div></section>
+<section style="padding-bottom:0"><div class="wrap"><h2>Browse by format</h2><div class="tiles">${S.formats.map(f => { const n = S.products.filter(p => p.format_slug === f.slug).length; return `<a class="tile" href="#/explore" data-a="fmt" data-f="${esc(f.slug)}">${ico(f.slug)}<b>${esc(f.name)}</b><span class="mu">${n ? `${n} product${n > 1 ? 's' : ''}` : 'Coming soon'}</span></a>`; }).join('')}</div></div></section>
+<section><div class="wrap"><h2>Trending this month</h2>${trend.length ? `<div class="grid">${trend.map(card).join('')}</div>` : empty('No products yet.')}</div></section>
+${newest.length ? `<section style="padding-top:0"><div class="wrap"><h2>Recently added</h2><div class="grid">${newest.map(card).join('')}</div></div></section>` : ''}
+<section style="padding-top:0"><div class="wrap two"><div class="panel"><span class="tag">Community</span><h3 style="margin:12px 0 8px;font-size:24px">Taken something? Say how it went.</h3><p class="mu">Sign up with an anonymous username, add your review and earn points.</p>${S.user ? '<a class="btn" href="#/explore">Find a product</a>' : '<button class="btn" data-a="auth" data-mode="up">Sign up</button>'}</div><div class="panel"><span class="tag">Compare</span><h3 style="margin:12px 0 8px;font-size:24px">Compare products</h3><p class="mu">Put up to four next to each other and see where the specs and patient reports differ.</p><a class="btn" href="#/compare">Compare products</a></div></div></section>`;
+}
+const exFiltered = () => {
+  const x = S.ex;
+  const a = S.products.filter(p => (!x.fmt || p.format_slug === x.fmt) && (!x.cult || p.cultivator_id === x.cult) && (!x.min || (p.n && N(p.mean) >= x.min)) && (!x.q || `${p.name} ${p.strain_name || ''} ${p.cultivator_name}`.toLowerCase().includes(x.q.toLowerCase())));
+  return a.sort((m, n) => x.sort === 'rating' ? (N(n.mean) || 0) - (N(m.mean) || 0) : x.sort === 'new' ? String(n.created_at).localeCompare(String(m.created_at)) : x.sort === 'name' ? m.name.localeCompare(n.name) : n.n - m.n);
+};
+const exList = () => { const a = exFiltered(); return `<p class="mu">${a.length} result${a.length === 1 ? '' : 's'}</p>${a.length ? `<div class="grid">${a.map(card).join('')}</div>` : '<div class="panel">No matches. Try a different search or <button class="lk" data-a="clearEx">clear filters</button>.</div>'}`; };
+async function explore() {
+  const x = S.ex, opt = (v, t, c) => `<option value="${esc(v)}" ${c ? 'selected' : ''}>${esc(t)}</option>`;
+  return `<section><div class="wrap"><h2>Explore</h2><div class="xbar"><input data-input="exq" value="${esc(x.q)}" placeholder="Search products, strains, cultivators" aria-label="Search"><select data-change="exfmt" aria-label="Format">${opt('', 'All formats', !x.fmt)}${S.formats.map(f => opt(f.slug, f.name, x.fmt === f.slug)).join('')}</select><select data-change="excult" aria-label="Cultivator">${opt('', 'All cultivators', !x.cult)}${S.cults.map(c => opt(c.id, c.name, x.cult === c.id)).join('')}</select><select data-change="exmin" aria-label="Minimum rating">${[0, 3, 4].map(v => opt(v, v ? `${v}+ stars` : 'Any rating', +x.min === v)).join('')}</select><select data-change="exsort" aria-label="Sort">${opt('reviews', 'Most reviewed', x.sort === 'reviews')}${opt('rating', 'Highest rated', x.sort === 'rating')}${opt('new', 'Newest', x.sort === 'new')}${opt('name', 'A to Z', x.sort === 'name')}</select></div><div id="exl">${exList()}</div></div></section>`;
+}
+async function product(slug) {
+  const p = S.products.find(x => x.slug === slug); if (!p) return empty('We could not find that product.', ['#/explore', 'Browse all products']);
+  const [specs, revs, eff, imgs] = await Promise.all([
+    q(sb.from('product_specs').select('*').eq('product_id', p.id)), q(sb.from('public_reviews').select('*').eq('product_id', p.id).order('created_at', { ascending: false }).limit(50)),
+    q(sb.from('product_effect_stats').select('*').eq('product_id', p.id).order('label')), q(sb.from('public_images').select('*').eq('product_id', p.id).order('approved_at', { ascending: false }).limit(12))]);
+  const inCmp = S.cmp.includes(p.id), fv = S.favs.has(p.id), tr = S.tried.has(p.id), dist = [5, 4, 3, 2, 1].map(i => [i, p.n ? Math.round((Number(p['c' + i]) / p.n) * 100) : 0]);
+  const srcName = { manufacturer: 'Manufacturer data', coa: 'Certificate of analysis', admin: 'STRAINZ' };
+  const extra = specs.filter(s => !['thc', 'cbd'].includes(s.spec_key));
+  return `<section><div class="wrap"><a class="lk mu" href="#/explore">← Back to Explore</a><div class="pg" style="margin-top:14px"><div>${ph(p)}${imgs.length ? `<div class="thumbs">${imgs.map(i => `<div class="ph g${hash(p.id) % 3}"><img src="${esc(imgUrl(i.storage_path))}" alt="Patient photo of ${esc(p.name)}" loading="lazy"></div>`).join('')}</div>` : ''}<p class="mu">Photos are submitted by patients and checked by a person before they appear.</p></div>
+<div><span class="tag">${esc(p.format_name)}</span><h1 style="font-size:clamp(34px,6vw,54px);margin:10px 0">${esc(p.name)}</h1><p class="mu"><a href="#/cultivator/${esc(p.cultivator_slug)}">${esc(p.cultivator_name)}</a>${p.strain_name ? ` · Strain: ${esc(p.strain_name)}` : ''}</p>
+<div class="panel" style="margin:18px 0"><div style="display:flex;gap:28px;flex-wrap:wrap"><div><div style="font-size:44px;font-weight:600">${p.n ? N(p.mean).toFixed(1) : '–'}</div><div class="st">${p.n ? stars(p.mean) : ''}</div><div class="mu">${p.n} review${p.n === 1 ? '' : 's'}</div></div><div style="flex:1;min-width:180px">${dist.map(([i, v]) => `<div class="bar" style="grid-template-columns:30px 1fr 40px;margin:4px 0"><span>${i}★</span><div class="bt"><b style="width:${v}%"></b></div><span class="mu">${v}%</span></div>`).join('')}</div></div></div>
+<div class="panel" style="margin-bottom:18px"><h3>Specifications</h3><p style="margin:8px 0">THC <b>${esc(p.thc || 'not available')}</b> · CBD <b>${esc(p.cbd || 'not available')}</b></p>${extra.map(s => `<p class="mu" style="margin:4px 0">${esc(s.spec_key)}: ${esc(s.value_numeric ?? '')} ${esc(s.unit || '')}</p>`).join('')}<p class="mu" style="margin:8px 0 0">${specs.length ? `Source: ${esc([...new Set(specs.map(s => srcName[s.source] || s.source))].join(', '))}.` : 'Manufacturer details have not been added yet.'} Details are not confirmed by STRAINZ unless marked verified.</p></div>
+<div class="panel" style="margin-bottom:18px"><h3>Patient-reported experiences</h3><p class="mu">Subjective reports, not clinical effects. Average of answered responses on a 0 to 3 scale (not experienced, mild, moderate, strong). Shown once at least 5 people have answered.</p>${eff.length ? eff.map(e => `<div class="bar"><span>${esc(e.label)}</span><div class="bt"><b style="width:${(N(e.mean_level) / 3) * 100}%"></b></div><span class="mu">${N(e.mean_level).toFixed(1)} · n=${e.n}</span></div>`).join('') : '<p class="mu">Not enough responses yet.</p>'}</div>
+<div class="row" style="margin:0 0 20px"><button class="btn" data-a="fav" data-id="${esc(p.id)}">${fv ? '♥ Saved to favourites' : '♡ Save to favourites'}</button><button class="btn o" data-a="tried" data-id="${esc(p.id)}">${tr ? '✓ Tried (tap to remove)' : "I've tried this"}</button><button class="btn o" data-a="review" data-id="${esc(p.id)}">Write a review</button><button class="btn o" data-a="cmp" data-id="${esc(p.id)}">${inCmp ? 'Remove from compare' : 'Add to compare'}</button></div>
+<h3>Reviews</h3>${revs.length ? revs.map(r => `<div class="rv"><span class="st">${stars(r.rating)}</span> <span class="mu">${esc(r.username || 'Former member')} · ${fmtD(r.created_at)}</span>${S.user ? `<button class="lk mu" style="float:right" data-a="report" data-id="${esc(r.id)}">Report</button>` : ''}${r.body ? `<p style="margin:4px 0 0">${esc(r.body)}</p>` : ''}</div>`).join('') : '<p class="mu">No reviews yet. Be the first.</p>'}</div></div></div></section>`;
+}
+async function trending() {
+  const C = gMean(), ps = S.products;
+  const most = [...ps].filter(p => (S.act[p.id] || 0) > 0).sort((a, b) => S.act[b.id] - S.act[a.id] || b.n - a.n).slice(0, 5);
+  const top = ps.filter(p => p.n >= 10).sort((a, b) => bay(b, C) - bay(a, C)).slice(0, 5);
+  return `<section><div class="wrap"><h2>Trending</h2><div class="two"><div class="panel"><h3 style="margin-bottom:6px">Most reviewed this month</h3>${most.length ? most.map((p, i) => trow(p, i, `${S.act[p.id]} new review${S.act[p.id] > 1 ? 's' : ''} this month`)).join('') : '<p class="mu">Nothing yet this month.</p>'}</div><div class="panel"><h3 style="margin-bottom:6px">Highest rated</h3>${top.length ? top.map((p, i) => trow(p, i, `Score ${bay(p, C).toFixed(2)} · ${p.n} ratings`)).join('') : '<p class="mu">Products need at least 10 ratings to appear here.</p>'}</div></div><p class="mu" style="margin-top:16px">Lists use a published formula based only on approved patient reviews, with no paid placements. <a href="#/terms" data-a="formula">See how it works</a> in Schedule 1 of the Terms.</p></div></section>`;
+}
+async function cultivators() { return `<section><div class="wrap"><h2>Cultivators</h2>${S.cults.length ? `<div class="grid">${S.cults.map(c => { const n = S.products.filter(p => p.cultivator_id === c.id).length; return `<a class="panel cl" href="#/cultivator/${esc(c.slug)}" style="text-decoration:none">${logoM(c)}<div><h3>${esc(c.name)}</h3><div class="mu">${esc([c.region, c.country].filter(Boolean).join(', '))}</div><div class="mu">${n} product${n === 1 ? '' : 's'} listed</div></div></a>`; }).join('')}</div>` : empty('No cultivators yet.')}</div></section>`; }
+async function cultivator(slug) {
+  const c = S.cults.find(x => x.slug === slug); if (!c) return empty('We could not find that cultivator.', ['#/cultivators', 'See all cultivators']);
+  const ps = S.products.filter(p => p.cultivator_id === c.id), rs = ps.reduce((a, p) => a + p.n, 0), av = rs ? ps.reduce((a, p) => a + (N(p.mean) || 0) * p.n, 0) / rs : null;
+  return `<section><div class="wrap"><a class="lk mu" href="#/cultivators">← All cultivators</a><div class="panel" style="margin-top:14px"><div class="cl" style="gap:20px;flex-wrap:wrap">${logoM(c)}<div><span class="tag">Cultivator</span><h1 style="font-size:clamp(30px,5vw,46px);margin:8px 0">${esc(c.name)}</h1><p class="mu" style="margin:0">Location: ${esc([c.region, c.country].filter(Boolean).join(', ') || 'Not listed')}</p></div></div>${c.description ? `<p style="margin-top:16px">${esc(c.description)}</p>` : ''}<div class="two" style="margin-top:12px"><div><p class="mu" style="margin:0">Founded</p><b>${esc(c.founded_year || 'Not listed')}</b></div><div><p class="mu" style="margin:0">Operations</p><b>${esc(c.operations || 'Not listed')}</b></div><div><p class="mu" style="margin:0">Products on STRAINZ</p><b>${ps.length}</b></div><div><p class="mu" style="margin:0">Community rating</p><b>${av ? av.toFixed(1) + ' / 5' : 'No reviews yet'}</b> <span class="mu">${rs ? `from ${rs} reviews` : ''}</span></div></div></div><h2 style="margin:28px 0 16px">Products</h2>${ps.length ? `<div class="grid">${ps.map(card).join('')}</div>` : empty('No products listed yet.')}</div></section>`;
+}
+async function compare(param) {
+  if (param) { S.cmp = param.split(',').map(s => (S.products.find(p => p.slug === s) || {}).id).filter(Boolean).slice(0, 4); history.replaceState(null, '', '#/compare'); }
+  const ps = S.cmp.map(id => S.products.find(p => p.id === id)).filter(Boolean);
+  const st = ps.length ? await q(sb.from('product_effect_stats').select('*').in('product_id', ps.map(p => p.id))) : [];
+  const ef = (p, k) => { const r = st.find(s => s.product_id === p.id && s.key === k); return r ? `${N(r.mean_level).toFixed(1)} (n=${r.n})` : 'Not enough data'; };
+  const rows = [['Format', p => p.format_name], ['Cultivator', p => p.cultivator_name], ['Strain', p => p.strain_name || 'Not listed'], ['THC', p => p.thc || 'Not available'], ['CBD', p => p.cbd || 'Not available'], ['Community rating', p => p.n ? `${N(p.mean).toFixed(1)} / 5` : 'No reviews'], ['Reviews', p => p.n], ...S.effects.map(e => [`Reported: ${e.label.toLowerCase()}`, p => ef(p, e.key)])];
+  return `<section><div class="wrap"><h2>Compare</h2><div class="chips" style="justify-content:flex-start;margin:0 0 18px">${S.products.map(p => `<button class="btn s ${S.cmp.includes(p.id) ? '' : 'o'}" data-a="cmp" data-id="${esc(p.id)}">${S.cmp.includes(p.id) ? '✓ ' : '+ '}${esc(p.name)}</button>`).join('') || '<span class="mu">No products yet.</span>'}</div>${ps.length < 2 ? '<div class="panel">Pick at least two products (up to four) to compare.</div>' : `<div class="ov panel" style="padding:0"><table><tr><th></th>${ps.map(p => `<th><a href="#/product/${esc(p.slug)}">${esc(p.name)}</a></th>`).join('')}</tr>${rows.map(([l, f]) => { const v = ps.map(f), d = new Set(v.map(String)).size > 1; return `<tr><th class="mu" style="font-weight:500">${esc(l)}</th>${v.map(x => `<td class="${d ? 'd' : ''}">${esc(x)}</td>`).join('')}</tr>`; }).join('')}</table></div><p class="mu">Highlighted rows differ. Factual information and subjective reports only. No product is recommended.</p><button class="btn o s" data-a="share">Copy share link</button>`}</div></section>`;
+}
+async function account() {
+  if (!S.user) return '<section><div class="wrap"><div class="panel"><h2>My account</h2><p>Log in to see your lists and points.</p><button class="btn" data-a="auth" data-mode="in">Log in</button></div></div></section>';
+  const led = await q(sb.from('points_ledger').select('reason,points,status,created_at').order('created_at', { ascending: false }).limit(50));
+  const pa = S.pts.approved, li = lvlIdx(pa), nx = S.levels[li + 1], pp = nx ? Math.round(((pa - S.levels[li].min_points) / (nx.min_points - S.levels[li].min_points)) * 100) : 100, rn = { review: 'Review', effects: 'Reported experiences', photo: 'Photo' };
+  const list = set => S.products.filter(p => set.has(p.id));
+  return `<section><div class="wrap"><h2>${esc(S.profile ? S.profile.username : 'My account')}</h2><div class="two" style="margin-bottom:28px"><div class="panel"><span class="tag">Level ${li + 1} of ${S.levels.length}</span><h3 style="font-size:34px;margin:10px 0 2px">${esc(S.levels[li] ? S.levels[li].name : '')}</h3><div class="mu">${pa} points${S.pts.pending ? ` · ${S.pts.pending} pending` : ''}</div><div class="prog"><b style="width:${pp}%"></b></div><div class="mu">${nx ? `${nx.min_points - pa} points to ${esc(nx.name)}` : 'Top level reached'}</div><div class="lad">${S.levels.map((l, j) => `<span class="${j === li ? 'on' : j < li ? 'done' : ''}">${esc(l.name)} · ${l.min_points}</span>`).join('')}</div></div><div class="panel"><span class="tag">How to earn</span><p style="display:flex;justify-content:space-between;margin:14px 0 4px"><span>Write a review</span><b>+20</b></p><p style="display:flex;justify-content:space-between;margin:4px 0"><span>Add reported experiences</span><b>+10</b></p><p style="display:flex;justify-content:space-between;margin:4px 0"><span>Add one photo</span><b>+15</b></p><p class="mu">Points are added after moderation, never for star ratings, and are recognition only. One review per product every 3 months.</p></div></div>
+<h2 style="font-size:26px">Favourites</h2>${S.favs.size ? `<div class="grid">${list(S.favs).map(card).join('')}</div>` : '<p class="mu">Tap the heart on any product to save it here. Only you can see this list.</p>'}
+<h2 style="font-size:26px;margin-top:32px">Products I've tried</h2>${S.tried.size ? `<div class="grid">${list(S.tried).map(card).join('')}</div>` : '<p class="mu">Mark products as tried from their page. Only you can see this list.</p>'}
+<h2 style="font-size:26px;margin-top:32px">Points history</h2><div class="panel">${led.length ? led.map(l => `<p style="display:flex;justify-content:space-between;margin:6px 0"><span>${esc(rn[l.reason] || l.reason)} <span class="mu">· ${fmtD(l.created_at)} · ${esc(l.status)}</span></span><b>${l.status === 'reversed' ? '–' : '+'}${l.points}</b></p>`).join('') : '<p class="mu">No points yet.</p>'}</div>
+<h2 style="font-size:26px;margin-top:32px">Your data</h2><div class="panel"><div class="row" style="margin:0"><button class="btn o s" data-a="export">Download my data</button>${S.consents.has('health_data_lists') ? '<button class="btn o s" data-a="withdraw" data-p="health_data_lists">Withdraw consent for saved and tried lists</button>' : ''}${S.consents.has('health_data_effects') ? '<button class="btn o s" data-a="withdraw" data-p="health_data_effects">Withdraw consent for reported experiences</button>' : ''}<button class="btn o s" data-a="cookies">Cookie settings</button><button class="btn o s" data-a="logout">Log out</button><button class="btn o s" data-a="delAcct">Delete my account</button></div><p class="mu">Withdrawing consent deletes the related data.</p></div></div></section>`;
+}
+async function myReviews() {
+  if (!S.user) return '<section><div class="wrap"><div class="panel"><h2>My reviews</h2><p>Log in to see your reviews.</p><button class="btn" data-a="auth" data-mode="in">Log in</button></div></div></section>';
+  const rs = await q(sb.from('reviews').select('id,rating,body,status,created_at,products(name,slug)').eq('user_id', S.user.id).neq('status', 'withdrawn').order('created_at', { ascending: false }));
+  const lab = { approved: 'Published', pending: 'Awaiting moderation', rejected: 'Not published' };
+  return `<section><div class="wrap"><h2>My reviews</h2>${rs.length ? rs.map(r => { const nx = addMonths(r.created_at, 3), pr = r.products || { name: 'Product no longer listed', slug: '' }; return `<div class="panel" style="margin-bottom:14px"><h3><a href="#/product/${esc(pr.slug)}">${esc(pr.name)}</a></h3><div class="mu">${fmtD(r.created_at)}</div><div style="margin:6px 0"><span class="st">${stars(r.rating)}</span> <span class="tag ${r.status === 'approved' ? '' : 'w'}">${esc(lab[r.status] || r.status)}</span></div><p style="margin:6px 0">${r.body ? esc(r.body) : '<span class="mu">No written review</span>'}</p><p class="mu" style="margin:0">You can review this product again ${nx <= new Date() ? 'now' : 'on ' + fmtD(nx)}</p>${r.status === 'rejected' ? '' : `<div class="row"><button class="btn s o" data-a="withdrawReview" data-id="${esc(r.id)}">Withdraw review</button></div>`}</div>`; }).join('') : '<div class="panel"><p>You have not written any reviews yet.</p><a class="btn" href="#/explore">Find a product to review</a></div>'}</div></section>`;
+}
+async function about() { return '<section><div class="wrap two"><div><h2>About STRAINZ</h2><p>STRAINZ is an independent information platform for prescribed UK medical cannabis products. It does not sell, supply, distribute or prescribe cannabis, and nothing here is medical advice.</p><p class="mu">Reviews and reported experiences are individual, subjective accounts, not clinical evidence or treatment recommendations.</p></div><div class="panel"><h3 style="font-size:24px">Contact us</h3><p class="mu">Help, requests, complaints or data requests.</p><form data-form="contact" novalidate><label>Type<select name="kind"><option value="help">Help with my account</option><option value="request">Customer request</option><option value="complaint">Complaint</option><option value="report">Report a review or photo</option><option value="data">Data request (access or delete my data)</option></select></label><label>Name (optional)<input name="name" maxlength="100"></label><label>Email (so we can reply)<input name="email" type="email" maxlength="200"></label><label>Message<textarea name="message" rows="4" maxlength="4000" placeholder="How can we help? Please don\'t include medical or personal details."></textarea></label><p id="ce" class="err" role="alert"></p><button class="btn wide">Send message</button></form></div></div></section>'; }
+async function legal(k) { const t = { terms: 'Terms of use', privacy: 'Privacy notice', cookies: 'Cookie policy' }[k]; return `<section><div class="wrap legal" style="max-width:780px"><span class="tag w">Draft</span><h2 style="margin-top:10px">${t}</h2>${window.LEGAL[k]}</div></section>`; }
+
+/* ---------- admin ---------- */
+async function admin() {
+  if (!isStaff()) return empty('You do not have access to this page.');
+  const tabs = [['reviews', 'Reviews'], ['photos', 'Photos'], ['catalogue', 'Catalogue'], ['inbox', 'Inbox'], ['terms', 'Flag words']];
+  let body = '';
+  if (S.tab === 'reviews') {
+    const rows = await q(sb.from('reviews').select('id,rating,body,created_at,flag_reasons,profiles(username),products(name)').eq('status', 'pending').order('created_at'));
+    rows.sort((a, b) => b.flag_reasons.length - a.flag_reasons.length);
+    body = rows.length ? rows.map(r => `<div class="item"><b>${esc(r.products.name)}</b> · <span class="st">${stars(r.rating)}</span> · ${esc(r.profiles ? r.profiles.username : '?')} · <span class="mu">${fmtD(r.created_at)}</span><div style="margin:6px 0">${r.flag_reasons.map(f => `<span class="flag">${esc(f)}</span>`).join('')}</div><p>${r.body ? esc(r.body) : '<span class="mu">No text</span>'}</p><div class="chkl">Check: no offers to sell, swap or supply · no clinic or brand promotion · no names, numbers or links · no medical advice · honest first-hand experience.</div><div class="row"><button class="btn s" data-a="decide" data-id="${esc(r.id)}" data-s="approved">Approve</button><button class="btn s o" data-a="decide" data-id="${esc(r.id)}" data-s="rejected">Reject</button></div></div>`).join('') : '<p class="mu">Nothing waiting.</p>';
+  } else if (S.tab === 'photos') {
+    const rows = await q(sb.from('product_images').select('id,storage_path,created_at,products(name)').eq('status', 'pending').order('created_at'));
+    const urls = rows.length ? await q(sb.storage.from('photos-private').createSignedUrls(rows.map(r => r.storage_path), 300)) : [];
+    body = rows.length ? rows.map((r, i) => `<div class="item"><b>${esc(r.products.name)}</b> <span class="mu">${fmtD(r.created_at)}</span><div style="margin:10px 0">${urls[i] && urls[i].signedUrl ? `<img src="${esc(urls[i].signedUrl)}" alt="Pending photo" style="max-width:100%;max-height:420px;border-radius:12px">` : '<span class="mu">Could not load.</span>'}</div><div class="chkl">Reject if unsure. Look for: faces or people · names, addresses, phone numbers · prescription labels or documents · screens or reflections · anything personal.</div><div class="row"><button class="btn s" data-a="imgOk" data-id="${esc(r.id)}" data-path="${esc(r.storage_path)}">Approve</button><button class="btn s o" data-a="imgNo" data-id="${esc(r.id)}">Reject</button></div></div>`).join('') : '<p class="mu">Nothing waiting.</p>';
+  } else if (S.tab === 'catalogue') {
+    const ps = await q(sb.from('products').select('id,name,status,cultivators(name)').order('created_at', { ascending: false }));
+    const opt = (a, f) => a.map(x => `<option value="${esc(x.id)}">${esc(f(x))}</option>`).join('');
+    body = `<div class="two"><div class="panel"><h3>Add a cultivator</h3><form data-form="cult"><label>Name<input name="name" required></label><label>Country<input name="country"></label><label>Region<input name="region"></label><label>Founded (year)<input name="year" type="number" min="1900" max="2100"></label><label>Operations<input name="ops"></label><label>Description<textarea name="desc" rows="3"></textarea></label><button class="btn">Add cultivator</button></form></div>
+<div class="panel"><h3>Add a product</h3><form data-form="prod"><label>Name<input name="name" required></label><label>Cultivator<select name="cult" required>${opt(S.cults, c => c.name)}</select></label><label>Format<select name="fmt" required>${opt(S.formats, f => f.name)}</select></label><label>Strain (optional)<input name="strain"></label><label>THC value and unit<span class="row" style="margin:0"><input name="thc" type="number" step="any" placeholder="22"><input name="thcu" placeholder="% or mg/ml"></span></label><label>CBD value and unit<span class="row" style="margin:0"><input name="cbd" type="number" step="any" placeholder="1"><input name="cbdu" placeholder="% or mg/ml"></span></label><label>Specification source<select name="src"><option value="manufacturer">Manufacturer data</option><option value="coa">Certificate of analysis</option><option value="admin">STRAINZ</option></select></label><label>Source reference (link or document)<input name="ref"></label><label class="chk"><input type="checkbox" name="pub"> Publish now</label><button class="btn">Add product</button></form></div></div>
+<h3 style="margin:28px 0 10px">All products</h3>${ps.map(p => `<div class="item" style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap"><span><b>${esc(p.name)}</b> <span class="mu">${esc(p.cultivators.name)} · ${esc(p.status)}</span></span><button class="btn s o" data-a="pubToggle" data-id="${esc(p.id)}" data-s="${p.status === 'published' ? 'draft' : 'published'}">${p.status === 'published' ? 'Unpublish' : 'Publish'}</button></div>`).join('') || '<p class="mu">No products yet.</p>'}`;
+  } else if (S.tab === 'inbox') {
+    const [m, rp] = await Promise.all([q(sb.from('contact_messages').select('*').order('created_at', { ascending: false }).limit(50)), q(sb.from('reports').select('id,reason,status,created_at,reviews(body,products(name))').order('created_at', { ascending: false }).limit(50))]);
+    body = `<h3>Reported content</h3>${rp.map(r => `<div class="item"><b>${esc(r.reviews && r.reviews.products ? r.reviews.products.name : '')}</b> <span class="mu">${fmtD(r.created_at)} · ${esc(r.status)}</span><p>Reason: ${esc(r.reason || 'none given')}</p><p class="mu">${esc(r.reviews ? r.reviews.body : '')}</p>${r.status === 'open' ? `<button class="btn s o" data-a="done" data-t="reports" data-id="${esc(r.id)}">Mark done</button>` : ''}</div>`).join('') || '<p class="mu">None.</p>'}<h3 style="margin-top:24px">Messages</h3>${m.map(r => `<div class="item"><b>${esc(r.kind)}</b> · ${esc(r.name || '')} · <a href="mailto:${esc(r.email)}">${esc(r.email)}</a> <span class="mu">${fmtD(r.created_at)} · ${esc(r.status)}</span><p>${esc(r.message)}</p>${r.status === 'new' ? `<button class="btn s o" data-a="done" data-t="contact_messages" data-id="${esc(r.id)}">Mark done</button>` : ''}</div>`).join('') || '<p class="mu">None.</p>'}`;
+  } else {
+    const t = await q(sb.from('moderation_terms').select('term').order('term'));
+    body = `<p class="mu">Reviews containing these words, or links, emails, phone numbers or prices, are moved to the top of the queue with the reason shown. Every review is still checked by a person.</p><form data-form="term" class="row" style="margin:0 0 16px"><input name="term" placeholder="Add a word or phrase" style="max-width:280px"><button class="btn s">Add</button></form><div>${t.map(x => `<span class="flag" style="background:var(--sg);color:var(--ink)">${esc(x.term)} <button class="lk" data-a="termDel" data-t="${esc(x.term)}" aria-label="Remove ${esc(x.term)}">×</button></span>`).join('')}</div>`;
+  }
+  return `<section><div class="wrap"><h2>Admin</h2><div class="adm">${tabs.map(([k, t]) => `<a href="#/admin" class="${S.tab === k ? 'on' : ''}" data-a="tab" data-k="${k}">${t}</a>`).join('')}</div>${body}</div></section>`;
+}
+
+/* ---------- router ---------- */
+const R = [[/^\/?$/, home], [/^\/explore$/, explore], [/^\/product\/([\w-]+)$/, product], [/^\/trending$/, trending], [/^\/cultivators$/, cultivators], [/^\/cultivator\/([\w-]+)$/, cultivator], [/^\/compare(?:\/([\w,-]+))?$/, compare], [/^\/account$/, account], [/^\/my-reviews$/, myReviews], [/^\/about$/, about], [/^\/(terms|privacy|cookies)$/, legal], [/^\/admin$/, admin]];
+async function route(keep) {
+  const h = location.hash.slice(1) || '/';
+  if (/access_token|error_description|type=/.test(h)) return;
+  const y = window.scrollY, app = $('#app');
+  const m = R.map(([re, fn]) => [re.exec(h.split('?')[0]), fn]).find(x => x[0]);
+  try { if (!keep) app.innerHTML = '<div class="wrap load">Loading…</div>'; app.innerHTML = m ? await m[1](...m[0].slice(1)) : empty('Page not found.', ['#/', 'Go home']); } catch (e) { console.error(e); app.innerHTML = empty('Something went wrong loading this page. Please refresh.'); }
+  renderChrome(); window.scrollTo(0, keep ? y : 0);
+}
+
+/* ---------- sign up and log in ---------- */
+function authModal(mode, note) {
+  const up = mode === 'up';
+  modal(`<h2>${up ? 'Join STRAINZ' : 'Log in'}</h2>${note ? `<p class="mu">${esc(note)}</p>` : ''}<form data-form="auth" data-mode="${mode}" novalidate>${up ? '<label>Anonymous username<input name="user" autocomplete="off" placeholder="e.g. green_otter"></label>' : ''}<label>Email address<input name="email" type="email" autocomplete="email"></label><label>Password${up ? ' (8+ characters)' : ''}<input name="pw" type="password" autocomplete="${up ? 'new-password' : 'current-password'}"></label>${up ? '<label class="chk"><input type="checkbox" name="terms"> <span>I am 18 or over, I accept the <a href="#/terms" data-a="close">Terms</a> and I have read the <a href="#/privacy" data-a="close">Privacy notice</a>.</span></label>' : ''}<p id="ae" class="err" role="alert"></p><button class="btn wide">${up ? 'Create account' : 'Log in'}</button></form><p class="mu">${up ? 'Already a member?' : 'New here?'} <button class="lk" data-a="auth" data-mode="${up ? 'in' : 'up'}">${up ? 'Log in' : 'Sign up'}</button>${up ? '' : ' · <button class="lk" data-a="forgot">Forgot password?</button>'}</p>`);
+}
+F.auth = async (f, d) => {
+  const mode = f.dataset.mode, email = (d.get('email') || '').trim().toLowerCase(), pw = d.get('pw') || '', err = m => { $('#ae').textContent = m; };
+  if (!okMail(email)) return err('Please enter a valid email address, like name@example.com.');
+  const btn = f.querySelector('button'); btn.disabled = true;
+  try {
+    if (mode === 'in') {
+      const { error } = await sb.auth.signInWithPassword({ email, password: pw });
+      if (error) { btn.disabled = false; return err(/confirm/i.test(error.message) ? 'Please confirm your email first. Check your inbox for the link.' : 'Email or password is incorrect.'); }
+      closeM(); toast('Signed in'); return;
+    }
+    const user = (d.get('user') || '').trim();
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(user)) { btn.disabled = false; return err('Username: 3 to 20 letters, numbers or underscores. Please do not use your real name.'); }
+    if (pw.length < 8) { btn.disabled = false; return err('Password must be at least 8 characters.'); }
+    if (!d.get('terms')) { btn.disabled = false; return err('Please confirm you are 18+ and accept the Terms and Privacy notice.'); }
+    const av = await sb.rpc('username_available', { p_name: user });
+    if (av.error || !av.data) { btn.disabled = false; return err('That username is taken. Try another.'); }
+    const { error } = await sb.auth.signUp({ email, password: pw, options: { data: { username: user }, emailRedirectTo: location.origin + location.pathname } });
+    if (error) { btn.disabled = false; return err('We could not create that account. Please check your details and try again.'); }
+    modal(`<h2>Check your inbox</h2><p>If this email address can be used, we have sent a confirmation link to <b>${esc(email)}</b>. Your account is activated when you click it.</p><p class="mu">Nothing arrived? Check spam, or try again in a few minutes.</p>`);
+  } catch (e) { btn.disabled = false; err('Something went wrong. Please try again.'); }
+};
+A.auth = d => authModal(d.mode || 'up');
+A.forgot = async () => { const e = (($('form[data-form=auth] [name=email]') || {}).value || '').trim().toLowerCase(); if (!okMail(e)) { $('#ae').textContent = 'Enter your email above first.'; return; } await sb.auth.resetPasswordForEmail(e, { redirectTo: location.origin + location.pathname }); closeM(); toast('If that email has an account, a reset link is on its way.'); };
+A.logout = async () => { await sb.auth.signOut(); location.hash = '#/'; toast('Logged out'); };
+
+/* ---------- actions ---------- */
+A.close = closeM; A.closeBg = (d, el, e) => { if (e.target === el) closeM(); };
+A.fmt = d => { S.ex = { ...S.ex, fmt: d.f, q: '', cult: '', min: 0 }; };
+A.formula = () => setTimeout(() => { const e = $('#formula'); if (e) e.scrollIntoView(); }, 150);
+A.clearEx = () => { S.ex = { q: '', fmt: '', cult: '', min: 0, sort: 'reviews' }; route(true); };
+A.tab = d => { S.tab = d.k; route(); };
+A.cmp = d => { const i = S.cmp.indexOf(d.id); if (i >= 0) S.cmp.splice(i, 1); else if (S.cmp.length < 4) S.cmp.push(d.id); else return toast('You can compare up to four products.'); route(true); };
+A.share = async () => { const s = S.cmp.map(id => (S.products.find(p => p.id === id) || {}).slug).join(','); const u = `${location.origin}${location.pathname}#/compare/${s}`; try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch { prompt('Copy this link', u); } };
+A.cookies = () => cookieSet();
+function ensureConsent(purpose) {
+  if (S.consents.has(purpose)) return Promise.resolve(true);
+  const txt = purpose === 'health_data_lists' ? 'Saving products or marking them as tried can reveal that you use prescribed cannabis, which is health-related information. We store your lists privately and never show them publicly. Do you agree to us storing them?' : 'Reported experiences are sensitive health information. We store them with your review and show them only as combined statistics once at least 5 people have answered. Do you agree?';
+  return new Promise(res => { S._cres = res; modal(`<h2>Your consent</h2><p>${txt}</p><p class="mu">You can withdraw this at any time from your account page, and we will delete the related data. See the <a href="#/privacy" data-a="close">Privacy notice</a>.</p><div class="row"><button class="btn" data-a="consentYes" data-p="${purpose}">I agree</button><button class="btn o" data-a="consentNo">Not now</button></div>`); });
+}
+A.consentYes = async d => { try { await q(sb.from('consents').insert({ user_id: S.user.id, purpose: d.p, policy_version: '0.1' })); S.consents.add(d.p); closeM(); if (S._cres) S._cres(true); } catch (e) { fail(e); if (S._cres) S._cres(false); } };
+A.consentNo = () => { closeM(); if (S._cres) S._cres(false); };
+A.fav = async d => {
+  if (needLogin('Log in to save favourites.')) return; if (!(await ensureConsent('health_data_lists'))) return;
+  try { if (S.favs.has(d.id)) { await q(sb.from('favourites').delete().eq('product_id', d.id).eq('user_id', S.user.id)); S.favs.delete(d.id); } else { await q(sb.from('favourites').insert({ user_id: S.user.id, product_id: d.id })); S.favs.add(d.id); } route(true); } catch (e) { fail(e); }
+};
+A.tried = async d => {
+  if (needLogin('Log in to keep a list of what you have tried.')) return; if (!(await ensureConsent('health_data_lists'))) return;
+  try {
+    if (S.tried.has(d.id)) { await q(sb.from('tried_products').delete().eq('product_id', d.id).eq('user_id', S.user.id)); S.tried.delete(d.id); return route(true); }
+    await q(sb.from('tried_products').insert({ user_id: S.user.id, product_id: d.id })); S.tried.add(d.id); await route(true);
+    const p = S.products.find(x => x.id === d.id); modal(`<h2>Added to your tried list</h2><p>Would you like to review <b>${esc(p.name)}</b> now? Reviews with photos and reported experiences earn points once approved.</p><div class="row"><button class="btn" data-a="review" data-id="${esc(d.id)}">Write a review</button><button class="btn o" data-a="close">Maybe later</button></div>`);
+  } catch (e) { fail(e); }
+};
+A.review = async d => {
+  if (needLogin('Log in to write a review.')) return;
+  const p = S.products.find(x => x.id === d.id); if (!p) return;
+  try {
+    const mine = await q(sb.from('reviews').select('created_at,status').eq('product_id', p.id).eq('user_id', S.user.id));
+    const last = mine.filter(r => r.status !== 'rejected').map(r => new Date(r.created_at)).sort((a, b) => b - a)[0];
+    if (last && addMonths(last, 3) > new Date()) { modal(`<h2>Review again later</h2><p>You reviewed <b>${esc(p.name)}</b> on ${fmtD(last)}. You can review the same product once every 3 months, so you can next review it on <b>${fmtD(addMonths(last, 3))}</b>.</p><button class="btn" data-a="close">OK</button>`); return; }
+  } catch (e) { fail(e); return; }
+  modal(`<h2>Review ${esc(p.name)}</h2><form data-form="review" data-pid="${esc(p.id)}" novalidate><div class="stin" role="radiogroup" aria-label="Star rating">${[5, 4, 3, 2, 1].map(i => `<input type="radio" name="rating" id="r${i}" value="${i}"><label for="r${i}" title="${i} star${i > 1 ? 's' : ''}">★</label>`).join('')}</div><label>Your review (optional)<textarea name="body" rows="4" maxlength="2000" placeholder="Describe your own experience. Please don't include names, contact details, prices or where to get it."></textarea></label><details><summary>Add reported experiences (optional)</summary><p class="mu">This is sensitive health information. It is shown only as combined statistics, once at least 5 people have answered.</p>${S.effects.map(e => `<label class="efrow"><span>${esc(e.label)}</span><select name="fx_${esc(e.key)}"><option value="">Skip</option><option value="not_experienced">Not experienced</option><option value="1">Mild</option><option value="2">Moderate</option><option value="3">Strong</option><option value="prefer_not_to_say">Prefer not to say</option></select></label>`).join('')}<label class="chk"><input type="checkbox" name="fxc"> <span>I give my explicit consent for STRAINZ to store these answers and show them as combined statistics. I can withdraw this later.</span></label></details><label>Add one photo (optional)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label><p class="mu">Photos should show the product only: no people, screens, labels with personal details or documents. A person checks every photo before it appears.</p><p id="re" class="err" role="alert"></p><button class="btn wide">Submit for moderation</button></form>`);
+};
+/* Re-drawing the photo on a canvas creates a brand-new file, which drops GPS, EXIF, device data and the original filename. */
+function reencode(file) { return new Promise((res, rej) => { const im = new Image(), u = URL.createObjectURL(file); im.onload = () => { const k = Math.min(1, 1600 / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', 0.85); }; im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('read')); }; im.src = u; }); }
+F.review = async (f, d) => {
+  const pid = f.dataset.pid, rating = +d.get('rating'), err = m => { $('#re').textContent = m; };
+  if (!rating) return err('Please choose a star rating.');
+  const fx = []; S.effects.forEach(e => { const v = d.get('fx_' + e.key); if (!v) return; fx.push(['1', '2', '3'].includes(v) ? { key: e.key, state: 'answered', level: +v } : { key: e.key, state: v }); });
+  if (fx.length && !d.get('fxc')) return err('Please tick the consent box to share reported experiences.');
+  const body = (d.get('body') || '').trim(), file = d.get('photo');
+  if (file && file.size && (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 15e6)) return err('Photos must be JPEG, PNG or WebP and under 15 MB.');
+  const btn = f.querySelector('button.btn'); btn.disabled = true;
+  try {
+    if (fx.length && !S.consents.has('health_data_effects')) { await q(sb.from('consents').insert({ user_id: S.user.id, purpose: 'health_data_effects', policy_version: '0.1' })); S.consents.add('health_data_effects'); }
+    const rid = await q(sb.rpc('submit_review', { p_product: pid, p_rating: rating, p_body: body, p_effects: fx }));
+    let note = 'Thanks. Your review is awaiting moderation.';
+    if (file && file.size) {
+      try { const blob = await reencode(file), path = `${S.user.id}/${crypto.randomUUID()}.jpg`; const up = await sb.storage.from('photos-private').upload(path, blob, { contentType: 'image/jpeg' }); if (up.error) throw up.error; await q(sb.from('product_images').insert({ product_id: pid, review_id: rid, user_id: S.user.id, storage_path: path })); note += ' A person will check your photo before it appears.'; } catch (e2) { console.error(e2); note += ' Your photo could not be uploaded.'; }
+    }
+    closeM(); toast(note); await refresh(); route(true);
+  } catch (e) { btn.disabled = false; err(/review_cooldown/.test(e.message) ? 'You can review this product once every 3 months.' : /consent_required/.test(e.message) ? 'Consent is needed to share reported experiences.' : 'Something went wrong. Please try again.'); }
+};
+A.report = d => { if (needLogin('Log in to report a review.')) return; modal(`<h2>Report this review</h2><form data-form="report" data-id="${esc(d.id)}"><label>What is wrong with it?<textarea name="reason" rows="3" maxlength="500"></textarea></label><button class="btn wide">Send report</button></form>`); };
+F.report = async (f, d) => { try { await q(sb.from('reports').insert({ review_id: f.dataset.id, reporter: S.user.id, reason: (d.get('reason') || '').slice(0, 500) })); closeM(); toast('Thanks. A moderator will look at it.'); } catch (e) { fail(e); } };
+F.contact = async (f, d) => {
+  const email = (d.get('email') || '').trim(), msg = (d.get('message') || '').trim(), err = m => { $('#ce').textContent = m; };
+  if (!okMail(email.toLowerCase())) return err('Please enter a valid email address.'); if (msg.length < 5) return err('Please write a short message.');
+  try { await q(sb.from('contact_messages').insert({ kind: d.get('kind'), name: (d.get('name') || '').trim() || null, email, message: msg })); f.parentElement.innerHTML = '<h3 style="font-size:24px">Message sent</h3><p>Thanks. We will reply by email.</p>'; } catch (e) { err('We could not send that. Please try again.'); }
+};
+F.hsearch = (f, d) => { S.ex = { ...S.ex, q: (d.get('q') || '').trim(), fmt: '', cult: '', min: 0 }; location.hash = '#/explore'; };
+I.hs = el => { const v = el.value.trim().toLowerCase(), box = $('#sug'); if (!v) { box.innerHTML = ''; return; } const m = []; S.products.forEach(p => { if (p.name.toLowerCase().includes(v)) m.push([p.name, 'Product', `#/product/${p.slug}`]); if (p.strain_name && p.strain_name.toLowerCase().includes(v)) m.push([p.strain_name, 'Strain', `#/product/${p.slug}`]); }); S.cults.forEach(c => { if (c.name.toLowerCase().includes(v)) m.push([c.name, 'Cultivator', `#/cultivator/${c.slug}`]); }); box.innerHTML = m.length ? `<div class="sug">${m.slice(0, 8).map(x => `<a href="${esc(x[2])}">${esc(x[0])}<small>${x[1]}</small></a>`).join('')}</div>` : '<div class="sug"><a href="#/explore">No matches. Try Explore.</a></div>'; };
+I.exq = el => { S.ex.q = el.value; $('#exl').innerHTML = exList(); };
+CH.exfmt = el => { S.ex.fmt = el.value; $('#exl').innerHTML = exList(); }; CH.excult = el => { S.ex.cult = el.value; $('#exl').innerHTML = exList(); }; CH.exmin = el => { S.ex.min = +el.value; $('#exl').innerHTML = exList(); }; CH.exsort = el => { S.ex.sort = el.value; $('#exl').innerHTML = exList(); };
+
+/* ---------- your account and data ---------- */
+A.withdrawReview = d => modal(`<h2>Withdraw this review?</h2><p>It will be removed from the site and its text deleted. Any points for it are removed. Because of the 3-month rule, you still won't be able to review this product again until 3 months after you first reviewed it.</p><div class="row"><button class="btn" data-a="withdrawYes" data-id="${esc(d.id)}">Withdraw</button><button class="btn o" data-a="close">Cancel</button></div>`);
+A.withdrawYes = async d => { try { await q(sb.rpc('withdraw_my_review', { p_review: d.id })); closeM(); await refresh(); toast('Review withdrawn'); route(true); } catch (e) { fail(e); } };
+A.withdraw = async d => { try { await q(sb.rpc('withdraw_consent', { p_purpose: d.p })); await refresh(); toast('Consent withdrawn and related data deleted'); route(true); } catch (e) { fail(e); } };
+A.export = async () => { try { const [a, b, c, e, f, g] = await Promise.all([q(sb.from('profiles').select('*').eq('id', S.user.id)), q(sb.from('reviews').select('*').eq('user_id', S.user.id)), q(sb.from('favourites').select('*')), q(sb.from('tried_products').select('*')), q(sb.from('points_ledger').select('*')), q(sb.from('consents').select('*'))]); const blob = new Blob([JSON.stringify({ email: S.user.email, profile: a, reviews: b, favourites: c, tried: e, points: f, consents: g }, null, 2)], { type: 'application/json' }), u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = 'strainz-my-data.json'; l.click(); URL.revokeObjectURL(u); } catch (e) { fail(e); } };
+A.delAcct = () => modal('<h2>Delete your account</h2><p>This removes your login, username, lists and points. Choose what happens to your reviews:</p><form data-form="delete"><label class="chk"><input type="radio" name="keep" value="1" checked> Keep my reviews, with no username attached</label><label class="chk"><input type="radio" name="keep" value="0"> Delete my reviews too</label><p class="err">This cannot be undone.</p><button class="btn wide">Delete my account</button></form>');
+F.delete = async (f, d) => { try { const { data: imgs } = await sb.from('product_images').select('storage_path').eq('user_id', S.user.id).eq('status', 'pending'); if (imgs && imgs.length) await sb.storage.from('photos-private').remove(imgs.map(i => i.storage_path)); await q(sb.rpc('delete_my_account', { p_keep_reviews: d.get('keep') === '1' })); await sb.auth.signOut(); closeM(); location.hash = '#/'; toast('Your account has been deleted'); } catch (e) { fail(e); } };
+
+/* ---------- moderator actions ---------- */
+A.decide = async d => { try { await q(sb.from('reviews').update({ status: d.s }).eq('id', d.id)); route(true); toast(d.s === 'approved' ? 'Approved' : 'Rejected'); } catch (e) { fail(e); } };
+A.imgOk = async d => {
+  try {
+    const dl = await sb.storage.from('photos-private').download(d.path); if (dl.error) throw dl.error;
+    const up = await sb.storage.from('photos-public').upload(d.path, dl.data, { contentType: 'image/jpeg', upsert: true }); if (up.error) throw up.error;
+    const r = await sb.rpc('approve_image', { p_image: d.id }); if (r.error) { await sb.storage.from('photos-public').remove([d.path]); throw r.error; }
+    await sb.storage.from('photos-private').remove([d.path]); await loadCatalogue(); route(true); toast('Photo approved');
+  } catch (e) { fail(e); }
+};
+A.imgNo = async d => { try { const path = await q(sb.rpc('reject_image', { p_image: d.id })); if (path) await sb.storage.from('photos-private').remove([path]); route(true); toast('Photo rejected and deleted'); } catch (e) { fail(e); } };
+A.pubToggle = async d => { try { await q(sb.from('products').update({ status: d.s }).eq('id', d.id)); await loadCatalogue(); route(true); } catch (e) { fail(e); } };
+A.done = async d => { try { await q(sb.from(d.t).update({ status: d.t === 'reports' ? 'closed' : 'done' }).eq('id', d.id)); route(true); } catch (e) { fail(e); } };
+A.termDel = async d => { try { await q(sb.from('moderation_terms').delete().eq('term', d.t)); route(true); } catch (e) { fail(e); } };
+F.term = async (f, d) => { const t = (d.get('term') || '').trim().toLowerCase(); if (!t) return; try { await q(sb.from('moderation_terms').upsert({ term: t })); route(true); } catch (e) { fail(e); } };
+F.cult = async (f, d) => { try { const name = d.get('name').trim(); await q(sb.from('cultivators').insert({ name, slug: slugify(name), country: d.get('country') || null, region: d.get('region') || null, founded_year: d.get('year') ? +d.get('year') : null, operations: d.get('ops') || null, description: d.get('desc') || null })); await loadCatalogue(); toast('Cultivator added'); route(true); } catch (e) { fail(e); } };
+F.prod = async (f, d) => {
+  try {
+    const name = d.get('name').trim(); let sid = null; const sn = (d.get('strain') || '').trim();
+    if (sn) { const s = await q(sb.from('strains').upsert({ name: sn, slug: slugify(sn) }, { onConflict: 'slug' }).select('id').single()); sid = s.id; }
+    const c = S.cults.find(x => x.id === d.get('cult'));
+    const p = await q(sb.from('products').insert({ name, slug: slugify(`${name}-${c ? c.name : ''}`), cultivator_id: d.get('cult'), format_id: d.get('fmt'), strain_id: sid, status: d.get('pub') ? 'published' : 'draft' }).select('id').single());
+    const specs = [['thc', 'thc', 'thcu'], ['cbd', 'cbd', 'cbdu']].filter(x => d.get(x[1]) !== '').map(x => ({ product_id: p.id, spec_key: x[0], value_numeric: +d.get(x[1]), unit: (d.get(x[2]) || '').trim() || null, source: d.get('src'), source_ref: d.get('ref') || null }));
+    if (specs.length) await q(sb.from('product_specs').insert(specs));
+    await loadCatalogue(); toast('Product added'); route(true);
+  } catch (e) { fail(e); }
+};
+
+/* ---------- cookies and age check ---------- */
+let CK = store.get('strainz_consent');
+const saveCK = v => { CK = v; store.set('strainz_consent', v); const b = $('#cb'); if (b) b.remove(); };
+function banner() { if (CK || $('#cb')) return; const b = document.createElement('div'); b.id = 'cb'; b.className = 'cbn'; b.innerHTML = '<b>Cookies</b><p class="mu" style="margin:6px 0 12px">We use essential storage to keep you signed in and secure. With your OK we would also use analytics to see which pages are used. Nothing is used for advertising.</p><div class="row" style="margin:0"><button class="btn s" data-a="ckAll">Accept all</button><button class="btn s" data-a="ckNone">Reject non-essential</button><button class="btn s o" data-a="cookies">Manage</button></div>'; document.body.append(b); }
+function cookieSet() { const b = $('#cb'); if (b) b.remove(); const c = CK || { a: 0, p: 0 }; modal(`<h2>Cookie settings</h2><p class="mu">Choose what we can use. You can change this at any time from the footer.</p><label class="chk"><input type="checkbox" checked disabled><span><b>Strictly necessary</b><br><span class="mu">Keeps you signed in, remembers your choices and protects against abuse. Always on.</span></span></label><label class="chk"><input type="checkbox" id="ca" ${c.a ? 'checked' : ''}><span><b>Analytics</b><br><span class="mu">Counts page visits so we can improve the site. Not linked to your reviews. (Not in use yet.)</span></span></label><label class="chk"><input type="checkbox" id="cp" ${c.p ? 'checked' : ''}><span><b>Preferences</b><br><span class="mu">Remembers display choices.</span></span></label><div class="row"><button class="btn" data-a="ckSave">Save choices</button><button class="btn o" data-a="ckAll">Accept all</button><button class="btn o" data-a="ckNone">Reject non-essential</button></div>`); }
+A.ckAll = () => { saveCK({ a: 1, p: 1 }); closeM(); toast('Cookie choices saved'); }; A.ckNone = () => { saveCK({ a: 0, p: 0 }); closeM(); toast('Cookie choices saved'); }; A.ckSave = () => { saveCK({ a: $('#ca').checked ? 1 : 0, p: $('#cp').checked ? 1 : 0 }); closeM(); toast('Cookie choices saved'); };
+function ageGate() {
+  if (store.get('strainz_age')) { banner(); return; }
+  $('#age').innerHTML = '<div class="gate" style="z-index:50"><div class="panel modal" style="text-align:center"><h2>STRAINZ</h2><p>Are you 18 years of age or older?</p><div class="row" style="justify-content:center"><button class="btn" data-a="ageYes">Yes, I\'m 18+</button><button class="btn o" data-a="ageNo">No</button></div></div></div>';
+}
+A.ageYes = () => { store.set('strainz_age', 1); $('#age').innerHTML = ''; banner(); }; A.ageNo = () => { $('#age .panel').innerHTML = '<h2>Sorry</h2><p>You need to be 18 or over to use STRAINZ.</p>'; };
+
+/* ---------- events ---------- */
+document.addEventListener('click', e => { const el = e.target.closest('[data-a]'); if (!el) return; const fn = A[el.dataset.a]; if (!fn) return; if (el.tagName !== 'A' && el.dataset.a !== 'closeBg') e.preventDefault(); fn(el.dataset, el, e); });
+document.addEventListener('submit', e => { const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault(); const fn = F[f.dataset.form]; if (fn) fn(f, new FormData(f)); });
+document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && I[el.dataset.input]) I[el.dataset.input](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CH[el.dataset.change]) CH[el.dataset.change](el); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#overlay').innerHTML) closeM(); });
+window.addEventListener('hashchange', () => route());
+
+/* ---------- start ---------- */
+async function boot() {
+  renderChrome();
+  if (!OK || !sb) { $('#app').innerHTML = '<section><div class="wrap"><div class="panel"><h2>Almost there</h2><p>This site is not connected to a database yet. Open <code>js/config.js</code>, paste in your Supabase project URL and anon key, and reload. See SETUP.md.</p></div></div></section>'; return; }
+  const { data } = await sb.auth.getSession(); S.session = data.session;
+  sb.auth.onAuthStateChange((ev, session) => { S.session = session; setTimeout(async () => { await loadMe(); renderChrome(); if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT') { if (/access_token|type=/.test(location.hash)) history.replaceState(null, '', '#/'); route(true); } }, 0); });
+  try { await Promise.all([loadCatalogue(), loadMe()]); } catch (e) { console.error(e); $('#app').innerHTML = empty('We could not load the site data. Check that supabase/schema.sql has been run (see SETUP.md).'); return; }
+  renderChrome(); ageGate(); route();
+}
+boot();
+if (window.__STRAINZ_TEST__) window.__STRAINZ_TEST__({ S, A, F, I, CH, R, bay, gMean, okMail, esc, slugify, route });
+})();
