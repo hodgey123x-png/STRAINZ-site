@@ -1,3 +1,7 @@
 User-agent: *
-Disallow: /
-# At public launch, replace this file with robots-public.txt (in strainz-build/), which allows search engines and points them to the sitemap.
+Allow: /
+Disallow: /admin
+Disallow: /account
+Disallow: /my-reviews
+
+Sitemap: https://strainz.uk/sitemap.xml
