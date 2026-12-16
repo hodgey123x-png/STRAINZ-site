@@ -341,7 +341,7 @@ async function loadCatalogue(fresh) {
   S.smood = {}; const mm = {}; for (const r of mo) (mm[r.strain_id] ||= {})[r.key] = Number(r.mean_level);
   for (const [k, v] of Object.entries(mm)) { const sl = v.sleepiness || 0, en = v.energised || 0; if (sl >= 1.2 && sl > en + 0.4) S.smood[k] = 'night'; else if (en >= 1.2 && en > sl + 0.4) S.smood[k] = 'day'; }
 }
-/* ---------- review promotion (15 Dec): £1 for every 5 valid reviews, max 25 per person, 30 days or 5,000 reviews ---------- */
+/* ---------- review promotion (15 Dec): £1 for every 5 valid reviews, max 25 per person, 30 days or 2,500 reviews (changed 16 Dec) ---------- */
 S.promo = null; S.myPromo = null;
 async function loadPromo() { try { S.promo = await q(sb.rpc('promo_current')); } catch (e) { console.error(e); S.promo = null; } }
 const pOpen = () => !!(S.promo && S.promo.open);
@@ -934,7 +934,7 @@ async function promoPage() {
   if (!S.user) act = p.open ? '<p><button class="btn" data-a="auth" data-mode="up">Join STRAINZ to take part</button> <button class="btn o" data-a="auth" data-mode="in">Log in</button></p>' : '';
   else if (m && m.joined) act = promoProgress(p, m);
   else if (p.open) act = `<form data-form="pjoin" class="panel" novalidate><label class="chk"><input type="checkbox" name="ok"> <span>I'm 18 or over, I live in the UK, I have a current UK prescription for a cannabis-based medicine, and I accept the promotion terms below.</span></label><p class="err" id="pje" role="alert"></p><button class="btn">Join the promotion</button></form>`;
-  return `<section><div class="wrap legal" style="max-width:780px"><span class="tag">Promotion</span><h1 style="margin-top:10px">${pMoney(p.reward_pence)} for every ${p.per_reviews} reviews</h1><p>Write honest reviews of products you've been prescribed, in your own words. For every ${p.per_reviews} reviews that a person has checked and found valid, you get ${pMoney(p.reward_pence)}, up to ${top} (${p.max_per_person} reviews). Good or bad, the reward is the same.</p>${status}${act}<h2 style="margin-top:36px">Promotion terms</h2>${window.LEGAL.promo(p)}</div></section>`;
+  return `<section><div class="wrap legal" style="max-width:780px"><span class="tag">Promotion</span><h1 style="margin-top:10px">${pMoney(p.reward_pence)} for every ${p.per_reviews} reviews</h1><p>Write honest reviews of products you've been prescribed, in your own words. For every ${p.per_reviews} reviews that a person has checked and found valid, you get ${pMoney(p.reward_pence)}, up to ${top} (${p.max_per_person} reviews). Good or bad, the reward is the same.</p><p><b>Choose how you're paid.</b> After the promotion ends, you get an email from our rewards provider, Tremendous, with several payout options: a prepaid virtual card, an e-gift card from UK shops such as Tesco, Sainsbury's, M&amp;S, Boots or Costa, or, for larger rewards, a charity donation.</p>${status}${act}<h2 style="margin-top:36px">Promotion terms</h2>${window.LEGAL.promo(p)}</div></section>`;
 }
 F.pjoin = async (f, d) => {
   if (!d.get('ok')) { $('#pje').textContent = 'Please confirm you meet the conditions and accept the promotion terms.'; return; }
