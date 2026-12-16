@@ -1,0 +1,3 @@
+/sitemap.xml  https://agnieibwxdtmztpkavkp.supabase.co/functions/v1/sitemap  200
+# Clean page addresses: every path that is not a real file loads the app.
+/*    /index.html    200
