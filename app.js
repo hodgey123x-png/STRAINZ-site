@@ -1078,7 +1078,7 @@ const R = [[/^\/?$/, home], [/^\/explore$/, explore], [/^\/product\/([\w-]+)$/, 
 /* Clean page addresses (strainz.uk/product/x). Old #/ links still work and are converted. */
 function go(to, keep) { if (to !== location.pathname + location.search) history.pushState(null, '', to); route(keep); }
 const SKEL = `<div class="wrap skel" aria-busy="true" aria-label="Loading"><i class="skh"></i><div class="skg">${'<div class="skc"><i></i><i></i><i></i></div>'.repeat(8)}</div></div>`;
-const setTitle = h => { const home = 'STRAINZ: patient reviews of prescribed cannabis products in the UK'; if (h === '/') { document.title = home; return; } let t = (($('#app h1') || $('#app h2') || {}).textContent || '').replace(/\s+/g, ' ').trim(); if (!t) t = /not find|not found/i.test(($('#app') || {}).textContent || '') ? 'Page not found' : ''; if (t.length > 60) t = t.slice(0, 57) + '…'; document.title = !t ? home : /STRAINZ/.test(t) ? t : `${t} · STRAINZ`; };
+const setTitle = h => { const home = 'STRAINZ: UK patient reviews of prescribed cannabis'; if (h === '/') { document.title = home; return; } let t = (($('#app h1') || $('#app h2') || {}).textContent || '').replace(/\s+/g, ' ').trim(); if (!t) t = /not find|not found/i.test(($('#app') || {}).textContent || '') ? 'Page not found' : ''; if (t.length > 60) t = t.slice(0, 57) + '…'; document.title = !t ? home : /STRAINZ/.test(t) ? t : `${t} · STRAINZ`; };
 /* Search engines (10 Dec): each page gets its own description and canonical address; missing pages ask not to be indexed. */
 const setMeta = h => {
   const t = (($('#app h1') || {}).textContent || '').replace(/\s+/g, ' ').trim(), nf = /^Page not found/.test(document.title);

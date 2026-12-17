@@ -9,6 +9,9 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 
 const SITE = 'https://strainz.uk';
 const shell = readFileSync('index.html', 'utf8');
+// app.html is the empty page shell that every other address falls back to (see _redirects). Keep it identical to
+// index.html before index.html is replaced with the home page below.
+writeFileSync('app.html', shell);
 const cfg = readFileSync('config.js', 'utf8');
 const URL_ = (cfg.match(/SUPABASE_URL:\s*'([^']+)'/) || [])[1];
 const KEY = (cfg.match(/SUPABASE_ANON_KEY:\s*'([^']+)'/) || [])[1];
@@ -32,7 +35,7 @@ async function load() {
   if (process.env.DATA_FILE) { const d = JSON.parse(readFileSync(process.env.DATA_FILE, 'utf8')); return d; }
   const [product_cards, strains, cultivators, clinic_cards, public_reviews] = await Promise.all([
     rows('product_cards', 'id,slug,name,cultivator_name,cultivator_slug,format_name,format_slug,strain_name,strain_slug,type,n,mean'),
-    rows('strains', 'id,slug,name,description,aliases'),
+    rows('strains', 'id,slug,name,description,aliases,popular_rank'),
     rows('cultivators', 'id,slug,name,description,country,website'),
     rows('clinic_cards', 'slug,name,overview,first_fee_pence,follow_fee_pence,sub_pence,sub_period,n,mean,website'),
     rows('public_reviews', 'product_id,rating,body,created_at,promo', '&order=created_at.desc')]);
@@ -47,9 +50,11 @@ function page(path, title, desc, body, ld) {
     .replace(/<meta property="og:url" content="[^"]*">/, `<meta property="og:url" content="${url}">`)
     .replace(/<meta property="og:title" content="[^"]*">/, `<meta property="og:title" content="${t}">`)
     .replace(/<meta property="og:description" content="[^"]*">/, `<meta property="og:description" content="${d}">`)
+    .replace(/<meta name="twitter:title" content="[^"]*">/, `<meta name="twitter:title" content="${t}">`)
+    .replace(/<meta name="twitter:description" content="[^"]*">/, `<meta name="twitter:description" content="${d}">`)
     .replace(/<main id="app">[\s\S]*?<\/main>/, () => `<main id="app"><div class="wrap">${body}</div></main>`);
   if (ld) h = h.replace('</head>', () => `<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>\n</head>`);
-  const file = '.' + path + '.html';
+  const file = path === '/' ? './index.html' : '.' + path + '.html';
   mkdirSync(file.slice(0, file.lastIndexOf('/')), { recursive: true });
   writeFileSync(file, h);
 }
@@ -60,6 +65,32 @@ const a = (href, text) => `<a href="${esc(href)}">${esc(text)}</a>`;
 const ul = items => items.length ? `<ul>${items.map(x => `<li>${x}</li>`).join('')}</ul>` : '';
 const rating = (n, mean) => n ? `Rated ${Number(mean).toFixed(1)} out of 5 by ${n} UK patient${n === 1 ? '' : 's'}.` : 'No patient reviews yet. Be the first to review it.';
 const FOOT = `<p>STRAINZ is an independent UK review site for prescribed medical cannabis. It does not sell, supply or prescribe anything, and nothing here is medical advice.</p>`;
+
+function home(P, S, C, K) {
+  const real = P.filter(p => p.cultivator_slug !== 'unknown-cultivator');
+  const fmt = {}; for (const p of real) fmt[p.format_name] = (fmt[p.format_name] || 0) + 1;
+  const top = real.filter(p => p.n > 0).sort((x, y) => y.n - x.n || y.mean - x.mean).slice(0, 10);
+  const pop = S.filter(s => s.popular_rank).sort((x, y) => x.popular_rank - y.popular_rank).slice(0, 24);
+  const kc = K.slice().sort((x, y) => (x.first_fee_pence ?? 1e9) - (y.first_fee_pence ?? 1e9));
+  const body = `<h1>UK patient reviews of prescribed cannabis</h1>
+<p>STRAINZ is a free, independent site where UK patients review the medical cannabis they have been prescribed. Read what other patients thought of a product before you ask your clinic for it, compare the same strain from different growers, and see what each clinic charges. STRAINZ does not sell, supply or prescribe anything, and no clinic or grower can pay to be listed higher. Every review and photo is checked by a person before it appears.</p>
+<h2>What you can do on STRAINZ</h2>
+<ul><li>${a('/explore', 'Explore')} ${real.length.toLocaleString('en-GB')} prescribed products from ${C.length} growers: ${Object.entries(fmt).sort((x, y) => y[1] - x[1]).map(([f, c]) => `${c.toLocaleString('en-GB')} ${esc(String(f).toLowerCase())}`).join(', ')}.</li>
+<li>Rate a product you have been prescribed in a few seconds, then add a few words, taste and smell tags or a photo if you like: ${a('/rate', 'rate what you have been prescribed')}.</li>
+<li>Compare up to four products side by side on ${a('/compare', 'Compare')}.</li>
+<li>Browse ${a('/strains', `${S.length.toLocaleString('en-GB')} strains A to Z`)}, with every UK grower of each strain.</li>
+<li>Compare the fees of ${a('/clinics', `${K.length} UK medical cannabis clinics`)}: first appointment, follow-ups and membership, taken from each clinic's own website.</li></ul>
+<h2>Clinic fees at a glance</h2>
+${ul(kc.map(k => `${a('/clinic/' + k.slug, k.name)}${k.first_fee_pence != null ? `: first appointment ${esc(money(k.first_fee_pence))}` : ''}${k.follow_fee_pence != null ? `, follow-ups ${esc(money(k.follow_fee_pence))}` : ''}`))}
+${top.length ? `<h2>Most reviewed products</h2>${ul(top.map(p => `${a('/product/' + p.slug, p.name)}: ${Number(p.mean).toFixed(1)} out of 5 from ${p.n} review${p.n === 1 ? '' : 's'}`))}` : ''}
+<h2>Popular strains</h2>${ul(pop.map(s => a('/strain/' + s.slug, s.name)))}
+<h2>Growers</h2><p>${C.slice().sort((x, y) => x.name.localeCompare(y.name)).map(c => a('/cultivator/' + c.slug, c.name)).join(', ')}.</p>
+<h2>How reviews work</h2>
+<p>Anyone aged 18 or over in the UK can join with an anonymous username. You can review each product once a week, and a newer review replaces your older one in the ratings. Reviews describe a patient's own experience. They are not medical advice: always follow your prescriber's guidance. Read the ${a('/terms', 'Terms')}, ${a('/privacy', 'Privacy notice')} and ${a('/about', 'how STRAINZ works')}.</p>`;
+  page('/', 'STRAINZ: UK patient reviews of prescribed cannabis', 'Independent patient reviews, photos and comparisons of prescribed medical cannabis products in the UK. STRAINZ does not sell or supply cannabis.', body,
+    [{ '@context': 'https://schema.org', '@type': 'WebSite', name: 'STRAINZ', url: SITE + '/' },
+     { '@context': 'https://schema.org', '@type': 'Organization', name: 'STRAINZ', url: SITE + '/', logo: SITE + '/icon-512.png', email: 'hello@strainz.uk' }]);
+}
 
 async function main() {
   if (!URL_ || !KEY) { console.log('prerender: no Supabase details in config.js, skipped'); return; }
@@ -114,6 +145,7 @@ async function main() {
     `<h1>UK medical cannabis clinics</h1>${ul(K.map(k => a('/clinic/' + k.slug, k.name) + (k.first_fee_pence != null ? ` · first appointment ${esc(money(k.first_fee_pence))}` : '')))}${FOOT}`, crumbs([['STRAINZ', '/'], ['Clinics', '/clinics']]));
   page('/explore', 'Explore prescribed medical cannabis products in the UK · STRAINZ', 'Search and filter every prescribed medical cannabis product listed in the UK: flower, oils, cartridges and more, with patient reviews.',
     `<h1>Explore products</h1>${ul(P.filter(p => p.cultivator_slug !== 'unknown-cultivator').sort((x, y) => x.name.localeCompare(y.name)).map(p => a('/product/' + p.slug, p.name)))}${FOOT}`, crumbs([['STRAINZ', '/'], ['Explore', '/explore']]));
-  console.log(`prerender: wrote ${n + 4} pages`);
+  home(P, S, C, K);
+  console.log(`prerender: wrote ${n + 5} pages`);
 }
 main().catch(e => console.log('prerender: stopped early, site unaffected:', e.message));
