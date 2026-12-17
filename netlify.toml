@@ -1,3 +1,6 @@
-# STRAINZ: static site, no build step. Files live at the repo root.
+# STRAINZ: static site. Files live at the repo root.
+# At each deploy, prerender.mjs writes plain HTML copies of every product, strain, grower and clinic page
+# (from the public catalogue) so search engines can read them. If it can't reach the database it writes nothing.
 [build]
   publish = "."
+  command = "node prerender.mjs"
