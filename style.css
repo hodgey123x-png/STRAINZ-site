@@ -612,3 +612,6 @@ input[type=checkbox]{accent-color:var(--em)}.chk input[type=checkbox],.xo input[
 .rwr{display:flex;align-items:center;gap:12px;border-top:1px solid var(--ln);padding:10px 0}.rwr>span:first-child{flex:1;min-width:0}.rws{color:var(--em);font-weight:600;white-space:nowrap}
 .qst{min-width:0}.qst button{flex:0 1 48px;min-width:34px}.qst svg{width:100%;max-width:40px;height:auto}.stin label{flex:0 1 56px;min-width:40px}.stin svg{width:100%;max-width:48px;height:auto}
 .rqs input[type=search]{border:0!important;outline:none;box-shadow:none!important;background:transparent!important;padding:0!important;margin:0!important;height:100%!important;width:auto!important;border-radius:0!important;-webkit-appearance:none;appearance:none}
+
+/* Page titles that look like section headings (h1 for search engines, 17 Dec) */
+h1.h2l{font-size:clamp(26px,4vw,36px);margin:0 0 20px;text-align:left;max-width:none;letter-spacing:-.03em;line-height:1.08}.acch h1.h2l{margin:0}.rvt h1.h2l{margin:0;font-size:20px;letter-spacing:-.01em}
