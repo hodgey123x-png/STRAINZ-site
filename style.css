@@ -615,3 +615,18 @@ input[type=checkbox]{accent-color:var(--em)}.chk input[type=checkbox],.xo input[
 
 /* Page titles that look like section headings (h1 for search engines, 17 Dec) */
 h1.h2l{font-size:clamp(26px,4vw,36px);margin:0 0 20px;text-align:left;max-width:none;letter-spacing:-.03em;line-height:1.08}.acch h1.h2l{margin:0}.rvt h1.h2l{margin:0;font-size:20px;letter-spacing:-.01em}
+
+/* Admin history (20 Dec) */
+.hchips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 18px}
+.hchip{cursor:pointer;font:inherit;font-size:14px;background:#fff;border:1px solid var(--ln);color:var(--ink);border-radius:99px;padding:6px 12px}.hchip .mu{margin-left:4px}
+.hchip:hover{border-color:var(--ink)}.hchip.on{background:var(--ink);color:#fff;border-color:var(--ink)}.hchip.on .mu{color:#cfe3d8}
+.hday{font-size:15px;margin:22px 0 4px;color:var(--mu)}
+.hrow{display:block;border-bottom:1px solid var(--ln);padding:10px 2px;font-size:14px}
+.hrow>summary{padding:0;border:0;border-radius:0;background:none;font-weight:400;justify-content:flex-start}
+details.hrow[open]>summary{margin-bottom:6px}
+.hrow>summary,.hrow:not(details){display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.hrow>summary::after{margin-left:auto;align-self:center}
+.htime{font-variant-numeric:tabular-nums;color:var(--mu);min-width:42px}.hact{font-weight:700;text-transform:capitalize}.harea{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--sg)}
+.hitem a{font-weight:600}.hwho{font-size:13px}
+.hch{display:grid;grid-template-columns:minmax(70px,max-content) minmax(0,1fr) 14px minmax(0,1fr);gap:3px 10px;margin:4px 0 2px 54px;font-size:13px}.hch>*{overflow-wrap:anywhere;min-width:0}.hch>i{font-style:normal;color:var(--mu)}
+@media(max-width:600px){.hch{margin-left:0}}

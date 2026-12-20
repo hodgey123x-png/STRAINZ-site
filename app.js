@@ -863,7 +863,7 @@ async function legal(k) { const t = { terms: 'Terms of use', privacy: 'Privacy n
 async function admin() {
   if (!isStaff()) return empty('You do not have access to this page.');
   loadQueue().then(renderBell);
-  const TG = [['To check', [['reviews', 'Reviews'], ['photos', 'Photos'], ['requests', 'Suggestions'], ['updates', 'Updates'], ['promo', 'Promotion'], ['inbox', 'Inbox']]], ['Manage the site', [['edit', 'Edit pages'], ['catalogue', 'Add new & prices'], ['terms', 'Flag words']]]], tabs = TG.flatMap(g => g[1]);
+  const TG = [['To check', [['reviews', 'Reviews'], ['photos', 'Photos'], ['requests', 'Suggestions'], ['updates', 'Updates'], ['promo', 'Promotion'], ['inbox', 'Inbox']]], ['Manage the site', [['edit', 'Edit pages'], ['catalogue', 'Add new & prices'], ['terms', 'Flag words']]], ['Records', [['history', 'History']]]], tabs = TG.flatMap(g => g[1]);
   let body = '';
   if (S.tab === 'reviews') {
     const rows = await q(sb.from('reviews').select('id,rating,body,created_at,flag_reasons,tags,profiles(username),products(name),clinics(name)').eq('status', 'pending').order('created_at'));
@@ -898,6 +898,8 @@ async function admin() {
   } else if (S.tab === 'inbox') {
     const [m, rp] = await Promise.all([q(sb.from('contact_messages').select('*').order('created_at', { ascending: false }).limit(50)), q(sb.from('reports').select('id,reason,status,created_at,reviews(body,products(name))').order('created_at', { ascending: false }).limit(50))]);
     body = `<h3>Reported content</h3>${rp.map(r => `<div class="item"><b>${esc(r.reviews && r.reviews.products ? r.reviews.products.name : '')}</b> <span class="mu">${fmtD(r.created_at)} · ${esc(r.status)}</span><p>Reason: ${esc(r.reason || 'none given')}</p><p class="mu">${esc(r.reviews ? r.reviews.body : '')}</p>${r.status === 'open' ? `<button class="btn s o" data-a="done" data-t="reports" data-id="${esc(r.id)}">Mark done</button>` : ''}</div>`).join('') || '<p class="mu">None.</p>'}<h3 style="margin-top:24px">Messages</h3>${m.map(r => `<div class="item"><b>${esc(r.kind)}</b> · ${esc(r.name || '')} · <a href="mailto:${esc(r.email)}">${esc(r.email)}</a> <span class="mu">${fmtD(r.created_at)} · ${esc(r.status)}</span><p>${esc(r.message)}</p>${r.status === 'new' ? `<button class="btn s o" data-a="done" data-t="contact_messages" data-id="${esc(r.id)}">Mark done</button>` : ''}</div>`).join('') || '<p class="mu">None.</p>'}`;
+  } else if (S.tab === 'history') {
+    body = await historyTab();
   } else {
     const t = await q(sb.from('moderation_terms').select('term').order('term'));
     body = `<p class="mu">Reviews containing these words, or links, emails, phone numbers or prices, are moved to the top of the queue with the reason shown. Every review is still checked by a person.</p><form data-form="term" class="row" style="margin:0 0 16px"><input name="term" placeholder="Add a word or phrase" style="max-width:280px"><button class="btn s">Add</button></form><div>${t.map(x => `<span class="flag" style="background:var(--sg);color:var(--ink)">${esc(x.term)} <button class="lk" data-a="termDel" data-t="${esc(x.term)}" aria-label="Remove ${esc(x.term)}">×</button></span>`).join('')}</div>`;
@@ -1072,6 +1074,30 @@ function rewardsSection(pa, li, nx, pp) {
   const posted = `<div class="rwc"><h3>Posted</h3>${mine.length ? mine.map(r => { const x = S.products.find(y => y.id === r.product_id); return `<div class="rwr"><span><b>${esc(x ? x.name : 'Product no longer listed')}</b><span class="mu xsm">${r.status === 'approved' ? 'Live' : 'Being checked'} · ${fmtD(r.created_at)}</span></span><span class="rws">${r.rating} ★</span></div>`; }).join('') : '<p class="mu">No reviews yet.</p>'}<a class="rwlk" href="/my-reviews">All my reviews →</a></div>`;
   return `<h2 style="font-size:26px">Rewards and promotions</h2><div class="rwg">${level}${promo}${fin}${posted}</div>`;
 }
+
+/* ---------- admin history (20 Dec) ---------- */
+S.hist = { area: null, lim: 100 };
+const HVAL = v => v == null ? '<span class="mu">empty</span>' : esc(typeof v === 'string' ? v : JSON.stringify(v));
+const hLink = (l, t) => !l ? esc(t) : l.startsWith('/admin#') ? `<a href="/admin" data-a="tab" data-k="${esc(l.slice(7))}">${esc(t)}</a>` : `<a href="${esc(l)}">${esc(t)}</a>`;
+async function historyTab() {
+  const h = S.hist;
+  const [areas, rows] = await Promise.all([q(sb.rpc('admin_history_areas')), q(sb.rpc('admin_history', { p_area: h.area, p_limit: h.lim, p_offset: 0 }))]);
+  const total = areas.reduce((n, a) => n + Number(a.n), 0);
+  const chips = `<div class="hchips"><button class="hchip ${h.area ? '' : 'on'}" data-a="hArea" data-k="">All <span class="mu">${total.toLocaleString('en-GB')}</span></button>${areas.map(a => `<button class="hchip ${h.area === a.area ? 'on' : ''}" data-a="hArea" data-k="${esc(a.area)}">${esc(a.area)} <span class="mu">${Number(a.n).toLocaleString('en-GB')}</span></button>`).join('')}</div>`;
+  let day = '';
+  const list = rows.map(r => {
+    const d = new Date(r.at), dl = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Europe/London' });
+    const head = dl !== day ? `<h3 class="hday">${esc(dl)}</h3>` : ''; day = dl;
+    const ch = r.changes ? Object.entries(r.changes) : [];
+    const sum = `<span class="htime">${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}</span><span class="hact">${esc(r.action)}</span><span class="harea">${esc(r.area)}</span><span class="hitem">${hLink(r.link, r.item || '')}</span><span class="hwho mu">${esc(r.who)}</span>`;
+    return head + (ch.length
+      ? `<details class="hrow"><summary>${sum}</summary><div class="hch">${ch.map(([k, v]) => `<b>${esc(k.replace(/_/g, ' '))}</b><span>${HVAL(v[0])}</span><i>→</i><span>${HVAL(v[1])}</span>`).join('')}</div></details>`
+      : `<div class="hrow">${sum}</div>`);
+  }).join('');
+  return `<p class="mu">Everything done in Admin, by the scheduled tasks or in the database since 20 December 2026, newest first, plus earlier photo, clinic update, promotion and reward decisions. Click an item to open its page; click a row with changes to see what changed.</p>${chips}${list || '<p class="mu">Nothing yet.</p>'}${rows.length >= h.lim ? `<button class="btn s o" data-a="hMore" style="margin-top:16px">Show more</button>` : ''}`;
+}
+A.hArea = d => { S.hist = { area: d.k || null, lim: 100 }; route(); };
+A.hMore = () => { S.hist.lim += 200; route(); };
 
 /* ---------- router ---------- */
 const R = [[/^\/?$/, home], [/^\/explore$/, explore], [/^\/product\/([\w-]+)$/, product], [/^\/strain\/([\w-]+)$/, strain], [/^\/strains$/, strains], [/^\/trending$/, trending], [/^\/cultivators$/, cultivators], [/^\/cultivator\/([\w-]+)$/, cultivator], [/^\/clinics$/, clinics], [/^\/clinic\/([\w-]+)$/, clinic], [/^\/compare(?:\/([\w,-]+))?$/, compare], [/^\/account$/, account], [/^\/my-reviews$/, myReviews], [/^\/rate$/, ratePage], [/^\/about$/, about], [/^\/(terms|privacy|cookies)$/, legal], [/^\/promotion$/, promoPage], [/^\/admin$/, admin]];
